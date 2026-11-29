@@ -1,0 +1,222 @@
+{
+  "name": "Dune Weaver Touch",
+  "version": "v0.1.7",
+  "source_url": "https://github.com/tuanchris/dune-weaver-touch/tree/v0.1.7",
+  "release_url": "https://github.com/tuanchris/dune-weaver-touch/releases/tag/v0.1.7",
+  "images": {
+    "esp32s3-bootloader": {
+      "size": 22592,
+      "offset": "0x0",
+      "path": "bootloader.bin",
+      "signature": {
+        "algorithm": "SHA2-256",
+        "value": "eb56c34aebde23e0a9f062cba1fd68d8f1e61ecb0b12ca510b5421ccb14b46cd"
+      }
+    },
+    "esp32s3-partitions": {
+      "size": 3072,
+      "offset": "0x8000",
+      "path": "partitions.bin",
+      "signature": {
+        "algorithm": "SHA2-256",
+        "value": "906f0cf80ce02d28ba19369e2fb300ad0e15a89eb95384db805a3246d6ce494d"
+      }
+    },
+    "esp32s3-otadata": {
+      "size": 8192,
+      "offset": "0xF000",
+      "path": "ota_data_initial.bin",
+      "signature": {
+        "algorithm": "SHA2-256",
+        "value": "7d2c7ac4888bfd75cd5f56e8d61f69595121183afc81556c876732fd3782c62f"
+      }
+    },
+    "esp32s3-firmware-800x480": {
+      "size": 1692288,
+      "offset": "0x20000",
+      "path": "firmware-800x480.bin",
+      "signature": {
+        "algorithm": "SHA2-256",
+        "value": "fe89dd77fa15ca6a2b0808cd114646acb10685ae6e78e2fa801952fb0e424784"
+      }
+    },
+    "esp32s3-bootloader-waveshare-5": {
+      "size": 22592,
+      "offset": "0x0",
+      "path": "bootloader-waveshare-5.bin",
+      "signature": {
+        "algorithm": "SHA2-256",
+        "value": "3cae3bae5f3978e3169e10a7e811f2b2c121629a0ea8ee6dfd1ea9a4a3f4ead1"
+      }
+    },
+    "esp32s3-firmware-800x480-5": {
+      "size": 1691792,
+      "offset": "0x20000",
+      "path": "firmware-800x480-5.bin",
+      "signature": {
+        "algorithm": "SHA2-256",
+        "value": "7eebb9f9f55cf78119d32a01f3534ed7ee2529c748ecb668d44908be67222cc0"
+      }
+    },
+    "esp32s3-bootloader-crowpanel-adv-5": {
+      "size": 22576,
+      "offset": "0x0",
+      "path": "bootloader-crowpanel-adv-5.bin",
+      "signature": {
+        "algorithm": "SHA2-256",
+        "value": "25a48aa865ebe9de0a7fbfbfcef2bbed06f6f99f8a6e56807a17c03810d86057"
+      }
+    },
+    "esp32s3-firmware-crowpanel-adv-5": {
+      "size": 1703408,
+      "offset": "0x20000",
+      "path": "firmware-crowpanel-adv-5.bin",
+      "signature": {
+        "algorithm": "SHA2-256",
+        "value": "7deb335479d91c2d86ea35e3b64182654d74be7e6d08c66e810aa1f20072aab4"
+      }
+    },
+    "esp32s3-bootloader-crowpanel-7": {
+      "size": 22576,
+      "offset": "0x0",
+      "path": "bootloader-crowpanel-7.bin",
+      "signature": {
+        "algorithm": "SHA2-256",
+        "value": "141ed4efc104e73056f54a3f408980d8b9dc82d952dce47b0be99472873750a0"
+      }
+    },
+    "esp32s3-partitions-4mb": {
+      "size": 3072,
+      "offset": "0x8000",
+      "path": "partitions-4mb.bin",
+      "signature": {
+        "algorithm": "SHA2-256",
+        "value": "37378282fe16ad07048f8208242bfd521e444b6e500b193f6fedc5769ff7175d"
+      }
+    },
+    "esp32s3-firmware-crowpanel-7": {
+      "size": 1706832,
+      "offset": "0x20000",
+      "path": "firmware-crowpanel-7.bin",
+      "signature": {
+        "algorithm": "SHA2-256",
+        "value": "408b8c9befe37903d493aa7fb66c55a0c14c25e4dbb18659fb5a359a67d03a69"
+      }
+    }
+  },
+  "installable": {
+    "name": "installable",
+    "description": "Things you can install",
+    "choice-name": "Board",
+    "choices": [
+      {
+        "name": "ESP32-S3-Touch-LCD-7",
+        "description": "Waveshare 7\" 800x480 panel (16MB flash, 8MB PSRAM). Runs the dark theme. Not the 5, which has square pixels, and not the 5B, which is 1024x600.",
+        "choice-name": "Installation type",
+        "choices": [
+          {
+            "name": "fresh-install",
+            "description": "Complete install, erasing all previous data including saved WiFi credentials.",
+            "erase": true,
+            "images": [
+              "esp32s3-bootloader",
+              "esp32s3-partitions",
+              "esp32s3-otadata",
+              "esp32s3-firmware-800x480"
+            ]
+          },
+          {
+            "name": "firmware-update",
+            "description": "Update firmware only, preserving NVS (WiFi credentials, table address, screen settings).",
+            "erase": false,
+            "images": [
+              "esp32s3-otadata",
+              "esp32s3-firmware-800x480"
+            ]
+          }
+        ]
+      },
+      {
+        "name": "ESP32-S3-Touch-LCD-5",
+        "description": "Waveshare 5\" 800x480 panel (16MB flash, 8MB PSRAM). Runs the dark theme. Not the 5B, which is 1024x600.",
+        "choice-name": "Installation type",
+        "choices": [
+          {
+            "name": "fresh-install",
+            "description": "Complete install, erasing all previous data including saved WiFi credentials.",
+            "erase": true,
+            "images": [
+              "esp32s3-bootloader-waveshare-5",
+              "esp32s3-partitions",
+              "esp32s3-otadata",
+              "esp32s3-firmware-800x480-5"
+            ]
+          },
+          {
+            "name": "firmware-update",
+            "description": "Update firmware only, preserving NVS (WiFi credentials, table address, screen settings).",
+            "erase": false,
+            "images": [
+              "esp32s3-otadata",
+              "esp32s3-firmware-800x480-5"
+            ]
+          }
+        ]
+      },
+      {
+        "name": "Elecrow CrowPanel Advance 5.0-HMI",
+        "description": "Elecrow 5\" 800x480 panel (16MB flash, 8MB PSRAM). Runs the dark theme. Set the Function Select DIP to 1 1 (both ON) or the TF card will not be detected.",
+        "choice-name": "Installation type",
+        "choices": [
+          {
+            "name": "fresh-install",
+            "description": "Complete install, erasing all previous data including saved WiFi credentials.",
+            "erase": true,
+            "images": [
+              "esp32s3-bootloader-crowpanel-adv-5",
+              "esp32s3-partitions",
+              "esp32s3-otadata",
+              "esp32s3-firmware-crowpanel-adv-5"
+            ]
+          },
+          {
+            "name": "firmware-update",
+            "description": "Update firmware only, preserving NVS (WiFi credentials, table address, screen settings).",
+            "erase": false,
+            "images": [
+              "esp32s3-otadata",
+              "esp32s3-firmware-crowpanel-adv-5"
+            ]
+          }
+        ]
+      },
+      {
+        "name": "Elecrow CrowPanel 7.0-HMI",
+        "description": "Elecrow 7\" 800x480 panel, the original HMI series (4MB flash, 8MB PSRAM). Runs the dark theme. Not the CrowPanel Advance, which is a different board.",
+        "choice-name": "Installation type",
+        "choices": [
+          {
+            "name": "fresh-install",
+            "description": "Complete install, erasing all previous data including saved WiFi credentials.",
+            "erase": true,
+            "images": [
+              "esp32s3-bootloader-crowpanel-7",
+              "esp32s3-partitions-4mb",
+              "esp32s3-otadata",
+              "esp32s3-firmware-crowpanel-7"
+            ]
+          },
+          {
+            "name": "firmware-update",
+            "description": "Update firmware only, preserving NVS (WiFi credentials, table address, screen settings).",
+            "erase": false,
+            "images": [
+              "esp32s3-otadata",
+              "esp32s3-firmware-crowpanel-7"
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
