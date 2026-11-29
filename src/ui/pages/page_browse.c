@@ -1037,6 +1037,9 @@ static void add_job(void *arg)
             }
             pos += snprintf(content + pos, need - pos, "/patterns/%s\n", ctx->rel);
             err = fw_upload_playlist(ctx->name, content);
+            if (err == ESP_OK) {
+                page_playlists_saved(ctx->name, content);
+            }
         }
     }
     free(buf);

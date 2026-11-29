@@ -11,6 +11,7 @@
 
 #define FW_ERR_UNAUTHORIZED 0x7001  // HTTP 401 — table requires a password
 #define FW_ERR_BUSY 0x7002          // 503 low-memory shed persisted after retries
+#define FW_ERR_TABLE_BUSY 0x7003    // HTTP 409 — the table is running (fw >= v0.2.8 refuses uploads)
 
 esp_err_t fw_client_init(void);
 
@@ -43,7 +44,7 @@ typedef struct {
     long response_ms;   // measured round-trip, for adaptive poll pacing
 } fw_status_t;
 
-esp_err_t fw_get_status(fw_status_t *out);  // 12 s timeout
+esp_err_t fw_get_status(fw_status_t *out);  // 12 s timeout, no transient retry
 
 typedef struct {
     char **items;

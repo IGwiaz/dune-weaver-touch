@@ -10,6 +10,10 @@ lv_obj_t *page_control_create(lv_obj_t *parent);
 lv_obj_t *page_light_create(lv_obj_t *parent);
 lv_obj_t *page_now_playing_create(lv_obj_t *parent);
 
+// A playlist file was written (content = what was sent) or deleted (NULL):
+// updates its "<n> patterns" without re-reading the others. Slow jobs lane only.
+void page_playlists_saved(const char *name, const char *content);
+
 // Browse owns the pattern catalogue (SD manifest, else the table's list).
 // The playlist picker borrows it instead of holding a second 1200-entry copy.
 // LVGL ctx only: Browse swaps the list under lvgl_port_lock, so the returned

@@ -1,4 +1,29 @@
-# STATE — 2026-08-27
+# STATE — 2026-11-28
+
+## v0.1.7: easier on the table's firmware (2026-11-28)
+
+Client-side changes so the panel costs the table less (firmware v0.2.8-v0.2.10
+heap work), plus two bugs found while testing them end to end in the sim against
+DWMP (v0.2.10-rc2) through a logging proxy:
+
+- **No upload while the table runs.** `fw_upload_playlist` reads `/sand_status`
+  first and refuses itself (v0.2.8+ answers 409 and RSTs the unread body); 409
+  maps to `FW_ERR_TABLE_BUSY`. Uploads send `dontlist=yes`.
+- **`/sand_status` never retries** a transient failure (the next poll is the
+  retry), and while the screen sleeps the poll drops to once a minute; waking
+  polls at once.
+- **Playlist counts are cached by name** (`s_counts`): a save sets its own from
+  the content it sent, only the connect edge re-reads every file. Each save used
+  to re-read all of them (~125 KB on DWMP's 12).
+- **Playlist delete works.** It sent `filename=/playlists/x.txt`; the firmware
+  joins that onto `path` and drops the `/sd` mount, so v0.2.10-rc2 answered 500
+  "No such file". It sends the bare name now.
+- **The sim's "203 patterns"** was the sim's HTTP shim, not the panel: body bytes
+  read with the headers went into a 4 KB `rxbuf` from an 8 KB header buffer, and
+  the overflow sent every later read past the buffer. `rxbuf` is 8 KB now (ASan
+  clean, a 48 KB playlist reads byte-identical).
+
+Verified in the sim (1024x600) only, not on a panel. The release workflow builds all four boards.
 
 ## v0.1.6: four boards, each with its own image (2026-09-05)
 

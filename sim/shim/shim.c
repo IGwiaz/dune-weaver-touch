@@ -543,7 +543,12 @@ struct sim_http {
     int status;
     long long content_length;  // -1 = unknown (read to EOF)
     long long body_read;
-    char rxbuf[4096];  // bytes read past the header terminator
+    // Bytes read past the header terminator: up to all but the "\r\n\r\n" of
+    // fetch_headers' hdr[], so the same size. At 4096 a reply whose first recv
+    // brought > 4 KB of body (a 48 KB playlist on a fast link) overflowed into
+    // rxlen/rxpos, and the body after that came from beyond the buffer instead
+    // of the socket ("All patterns": 1028 lines read as ~203).
+    char rxbuf[8192];
     int rxlen, rxpos;
 };
 
@@ -667,7 +672,7 @@ int esp_http_client_write(esp_http_client_handle_t c, const char *buf, int len)
 // advertised), or negative on error (-ESP_ERR_HTTP_EAGAIN for timeout).
 int64_t esp_http_client_fetch_headers(esp_http_client_handle_t c)
 {
-    char hdr[8192];
+    char hdr[sizeof(c->rxbuf)];
     int used = 0;
     char *end = NULL;
     while (used < (int)sizeof(hdr) - 1) {

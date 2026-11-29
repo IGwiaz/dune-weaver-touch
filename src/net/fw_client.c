@@ -380,7 +380,8 @@ static void response_discard(fw_response_t *resp)
 //   timeout/conn failure -> 1 retry after 500 ms iff retry_transient (never
 //          for $-commands or file ops: double-fire hazard), then
 //          ESP_ERR_TIMEOUT / ESP_FAIL;
-//   401 -> FW_ERR_UNAUTHORIZED. 304 returns ESP_OK (check resp->status).
+//   401 -> FW_ERR_UNAUTHORIZED; 409 -> FW_ERR_TABLE_BUSY. 304 returns ESP_OK
+//   (check resp->status).
 // On ESP_OK the caller owns resp->body (free()).
 static esp_err_t fw_perform(const char *path, int timeout_ms, bool retry_transient,
                             const char *if_none_match,
@@ -453,6 +454,10 @@ static esp_err_t fw_perform(const char *path, int timeout_ms, bool retry_transie
     if (resp->status == 503) {
         response_discard(resp);
         return FW_ERR_BUSY;
+    }
+    if (resp->status == 409) {
+        response_discard(resp);
+        return FW_ERR_TABLE_BUSY;
     }
     if (resp->status >= 400) {
         ESP_LOGW(TAG, "HTTP %d on %s", resp->status, path);
@@ -605,8 +610,11 @@ esp_err_t fw_get_status(fw_status_t *out)
     out->playlist.pause_remaining = -1;
     out->playlist.pause_total = -1;
 
+    // No transient retry: the poll loop is the retry (3-failure grace), and on
+    // fw v0.2.10 a refused connection means the board is in its 2 s low-memory
+    // window, where a second attempt 500 ms later is refused too.
     fw_response_t resp;
-    esp_err_t err = fw_perform("/sand_status", TIMEOUT_STATUS_MS, true,
+    esp_err_t err = fw_perform("/sand_status", TIMEOUT_STATUS_MS, false,
                                NULL, NULL, 0, NULL, &resp);
     if (err != ESP_OK) {
         return err;
@@ -1089,10 +1097,26 @@ esp_err_t fw_fetch_sd(const char *sd_path, char **buf, size_t *len)
     return ESP_OK;
 }
 
+// The firmware's own upload gate (v0.2.8+, Web_Server::updateBlocked): a job,
+// or Cycle/Hold/Homing/Jog. `running` is the job.
+static bool table_running(const fw_status_t *st)
+{
+    return st->running || strcmp(st->state, "Run") == 0 || strcmp(st->state, "Hold") == 0 ||
+           strcmp(st->state, "Home") == 0 || strcmp(st->state, "Jog") == 0;
+}
+
 esp_err_t fw_upload_playlist(const char *name, const char *content)
 {
     if (name == NULL || name[0] == '\0' || content == NULL) {
         return ESP_ERR_INVALID_ARG;
+    }
+
+    // Ask first: fw v0.2.8+ answers 409 while the table runs, and the unread
+    // body ends in a reset that reads as "can't reach"; older firmware stops
+    // the ball for the upload. A failed read doesn't block (the upload tells).
+    fw_status_t st;
+    if (fw_get_status(&st) == ESP_OK && table_running(&st)) {
+        return FW_ERR_TABLE_BUSY;
     }
 
     char base_name[80];
@@ -1140,8 +1164,10 @@ esp_err_t fw_upload_playlist(const char *name, const char *content)
     snprintf(ctype, sizeof(ctype), "multipart/form-data; boundary=%s", boundary);
 
     // No transient retry: a timed-out upload may still have landed.
+    // dontlist=yes: otherwise the board answers with a listing of /playlists
+    // (an SD walk and a JSON reply built in RAM) that nobody reads.
     fw_response_t resp;
-    esp_err_t err = fw_perform("/upload?path=/playlists", TIMEOUT_UPLOAD_MS, false,
+    esp_err_t err = fw_perform("/upload?path=/playlists&dontlist=yes", TIMEOUT_UPLOAD_MS, false,
                                NULL, body, total, ctype, &resp);
     free(body);
     if (err == ESP_OK) {
@@ -1157,8 +1183,11 @@ esp_err_t fw_delete_playlist(const char *name)
     }
     char base_name[80];
     strip_txt_suffix(name, base_name, sizeof(base_name));
+    // The bare file name: the firmware joins it onto `path`, and a full
+    // "/playlists/x.txt" there dropped the /sd mount ("Cannot delete
+    // /playlists/x.txt No such file", HTTP 500 on v0.2.10-rc2).
     char fname[96];
-    snprintf(fname, sizeof(fname), "/playlists/%s.txt", base_name);
+    snprintf(fname, sizeof(fname), "%s.txt", base_name);
     char enc[288];
     url_encode(enc, sizeof(enc), fname, false);
     char path[FW_PATH_MAX];
@@ -1182,6 +1211,8 @@ const char *fw_friendly_error(esp_err_t err)
         return "Can't reach the table. Check that it's powered on and on your network.";
     case FW_ERR_BUSY:
         return "The table is busy (low memory). Try again in a moment.";
+    case FW_ERR_TABLE_BUSY:
+        return "The table is drawing, paused or homing. Stop it, then try again.";
     default:
         return esp_err_to_name(err);
     }

@@ -7,6 +7,7 @@
 #include "esp_log.h"
 #include "lvgl.h"
 
+#include "../app/state.h"
 #include "../net/settings.h"
 
 // Not board.h: it drags in driver/i2c_master.h, which the desktop sim can't
@@ -66,7 +67,7 @@ static const char *TAG = "screen_sleep";
 #define DBG_WAKE_AFTER_S 5
 #endif
 
-static bool s_asleep;
+static volatile bool s_asleep;  // read by the poll task (screen_sleep_is_asleep)
 static lv_obj_t *s_shield;
 static uint32_t s_asleep_s;
 static bool s_shield_light;
@@ -123,6 +124,7 @@ static void shield_event(lv_event_t *e)
             s_shield = NULL;
         }
         s_asleep = false;
+        state_poll_now();  // the poll slowed while asleep: refresh now
         ESP_LOGI(TAG, "woken by touch (gesture swallowed)");
     }
 }
@@ -201,4 +203,9 @@ void screen_sleep_init(void)
 {
     lv_timer_create(check_timer, CHECK_PERIOD_MS, NULL);
     lv_display_add_event_cb(lv_display_get_default(), refr_ready, LV_EVENT_REFR_READY, NULL);
+}
+
+bool screen_sleep_is_asleep(void)
+{
+    return s_asleep;
 }

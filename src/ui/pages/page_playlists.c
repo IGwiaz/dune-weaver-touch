@@ -55,6 +55,17 @@ static char s_pl_names[MAX_PLAYLISTS][MAX_PL_NAME];
 static int s_pl_count;
 static uint32_t s_list_gen; // bumped on every reload request (under lvgl lock)
 
+// "<n> patterns" by playlist name, so a reload reads only the files it hasn't
+// counted: a save sets its own entry from the content it sent (page_playlists_
+// saved), and only the connect edge re-reads them all (edits made in the app or
+// the web meanwhile). Before this every save re-read every file, ~125 KB on
+// DWMP's 12. Touched only on the slow jobs lane, where every playlist job runs.
+typedef struct {
+    char name[MAX_PL_NAME];
+    int count; // -1 = free slot
+} pl_count_t;
+static pl_count_t s_counts[MAX_PLAYLISTS] = {[0 ... MAX_PLAYLISTS - 1] = {.count = -1}};
+
 // Detail view
 static lv_obj_t *s_det_view;
 static lv_obj_t *s_det_title;
@@ -107,7 +118,7 @@ static const struct {
     {"Keep the sand", "none"},
 };
 
-static void request_list_reload(void);
+static void request_list_reload(bool recount);
 static void request_det_reload(void);
 static void chips_refresh(void);
 static void list_row_clicked(lv_event_t *e);
@@ -222,6 +233,44 @@ static int playlist_scan(const char *buf, size_t len, char **items, int max_item
         count++;
     }
     return count;
+}
+
+static int count_get(const char *name)
+{
+    for (int i = 0; i < MAX_PLAYLISTS; i++) {
+        if (s_counts[i].count >= 0 && strcmp(s_counts[i].name, name) == 0) {
+            return s_counts[i].count;
+        }
+    }
+    return -1;
+}
+
+// count < 0 forgets the name.
+static void count_put(const char *name, int count)
+{
+    int slot = -1;
+    for (int i = 0; i < MAX_PLAYLISTS; i++) {
+        if (s_counts[i].count >= 0 && strcmp(s_counts[i].name, name) == 0) {
+            slot = i;
+            break;
+        }
+        if (slot < 0 && s_counts[i].count < 0) {
+            slot = i;
+        }
+    }
+    if (slot < 0) {
+        slot = 0; // ponytail: full (more playlists than rows) -> evict the first; it is re-read when shown
+    }
+    strlcpy(s_counts[slot].name, name, sizeof(s_counts[slot].name));
+    s_counts[slot].count = count;
+}
+
+void page_playlists_saved(const char *name, const char *content)
+{
+    char base[MAX_PL_NAME];
+    strip_txt_copy(base, sizeof(base), name);
+    count_put(base, content != NULL ? playlist_scan(content, strlen(content), NULL, 0) : -1);
+    request_list_reload(false);
 }
 
 static void free_str_array(char **items, int count)
@@ -498,7 +547,7 @@ static void create_job(void *arg)
         show_error_prefixed("Couldn't create the playlist.", err);
         lvgl_port_unlock();
     } else {
-        request_list_reload();
+        page_playlists_saved(ctx->name, content);
     }
     free(ctx);
 }
@@ -597,7 +646,7 @@ static void delete_job(void *arg)
     }
     lvgl_port_unlock();
     if (err == ESP_OK) {
-        request_list_reload();
+        page_playlists_saved(ctx->name, NULL);
     }
     free(ctx);
 }
@@ -679,7 +728,7 @@ static void playlist_rewrite_job(void *arg)
         if (reload_detail) {
             request_det_reload();
         }
-        request_list_reload(); // pattern counts changed
+        page_playlists_saved(ctx->name, ctx->content); // its count changed
     }
     free(ctx->content);
     free(ctx);
@@ -1287,11 +1336,17 @@ static void list_rebuild(const fw_str_list_t *list)
 
 typedef struct {
     uint32_t gen;
+    bool recount; // forget every count and read the files again
 } list_job_ctx_t;
 
 static void list_load_job(void *arg)
 {
     list_job_ctx_t *ctx = arg;
+    if (ctx->recount) {
+        for (int i = 0; i < MAX_PLAYLISTS; i++) {
+            s_counts[i].count = -1;
+        }
+    }
     fw_str_list_t list = {0};
     esp_err_t err = fw_get_playlists(&list);
     if (err != ESP_OK) {
@@ -1313,24 +1368,27 @@ static void list_load_job(void *arg)
     }
     lvgl_port_unlock();
 
-    // Lazy "<n> patterns" fill: playlist files are tiny, but the board serves
-    // them slowly — fetch one at a time and bail as soon as the list reloads.
-    // Capped, and the FIRST failure aborts the pass: on a busy board this
-    // costs one timeout, never a timeout per row (the rows keep their names).
+    // Lazy "<n> patterns" fill, for the playlists not counted yet (see
+    // s_counts): the board serves the files slowly, so one at a time, at most
+    // 12 a pass, bailing as soon as the list reloads; the FIRST failure aborts
+    // the pass: on a busy board this costs one timeout, never a timeout per row
+    // (the rows keep their names).
     //
-    // The counts are COLLECTED here and written in one batch below. Writing
-    // each label as it arrived cost a full-screen redraw per playlist: this
-    // panel runs `full_refresh`, so any invalidation re-renders all 1024x600
-    // (~200 ms measured, see STATE.md's Browse page-fill pass), and the writes
-    // serialise against the fetches because lvgl_port_lock is the same mutex
+    // The labels are written in one batch below. Writing each label as it
+    // arrived cost a full-screen redraw per playlist: this panel runs
+    // `full_refresh`, so any invalidation re-renders all 1024x600 (~200 ms
+    // measured, see STATE.md's Browse page-fill pass), and the writes serialise
+    // against the fetches because lvgl_port_lock is the same mutex
     // lvgl_port_task holds around lv_timer_handler. Taking the lock merely to
     // READ the generation is cheap — it is invalidation that costs, not the
     // lock — so the early-out below still runs every iteration.
-    int counts[12];
-    int got = 0;
-    for (int i = 0; fresh && i < list.count && i < (int)(sizeof(counts) / sizeof(counts[0])); i++) {
+    int fetched = 0;
+    for (int i = 0; fresh && i < list.count && fetched < 12; i++) {
         char name[MAX_PL_NAME];
         strip_txt_copy(name, sizeof(name), list.items[i]);
+        if (count_get(name) >= 0) {
+            continue;
+        }
         char path[96];
         snprintf(path, sizeof(path), "/playlists/%s.txt", name);
         char *buf = NULL;
@@ -1338,34 +1396,34 @@ static void list_load_job(void *arg)
         if (fw_fetch_sd(path, &buf, &len) != ESP_OK) {
             break;
         }
-        counts[i] = playlist_scan(buf, len, NULL, 0);
-        got = i + 1;
+        count_put(name, playlist_scan(buf, len, NULL, 0));
+        fetched++;
         free(buf);
         lvgl_port_lock(0);
         fresh = (ctx->gen == s_list_gen);  // list reloaded under us: stop fetching
         lvgl_port_unlock();
     }
-    if (got > 0) {
-        lvgl_port_lock(0);
-        if (ctx->gen == s_list_gen) {
-            for (int i = 0; i < got && i < s_pl_count; i++) {
-                if (s_row_sub_labels[i] != NULL) {
-                    lv_label_set_text_fmt(s_row_sub_labels[i], "%d patterns", counts[i]);
-                }
+    lvgl_port_lock(0);
+    if (ctx->gen == s_list_gen) {
+        for (int i = 0; i < s_pl_count; i++) {
+            int n = count_get(s_pl_names[i]);
+            if (n >= 0 && s_row_sub_labels[i] != NULL) {
+                lv_label_set_text_fmt(s_row_sub_labels[i], "%d patterns", n);
             }
         }
-        lvgl_port_unlock();
     }
+    lvgl_port_unlock();
     fw_str_list_free(&list);
     free(ctx);
 }
 
-static void request_list_reload(void)
+static void request_list_reload(bool recount)
 {
     list_job_ctx_t *ctx = calloc(1, sizeof(*ctx));
     if (ctx == NULL) {
         return;
     }
+    ctx->recount = recount;
     lvgl_port_lock(0);
     ctx->gen = ++s_list_gen;
     lvgl_port_unlock();
@@ -1588,7 +1646,7 @@ static void on_state_changed(void)
     bool connected = (state_get()->conn == CONN_CONNECTED);
     state_unlock();
     if (connected && !was_connected) {
-        request_list_reload();
+        request_list_reload(true);
     }
     was_connected = connected;
     chips_refresh();

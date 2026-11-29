@@ -28,6 +28,7 @@
 #include "../net/discovery.h"
 #include "../net/settings.h"
 #include "../net/wifi.h"
+#include "../ui/screen_sleep.h"
 #include "../ui/ui.h"
 
 static const char *TAG = "state";
@@ -35,6 +36,11 @@ static const char *TAG = "state";
 // PORTING_NOTES §1 Resilience — exact values from the reference app.
 #define POLL_BASE_MS 1000
 #define POLL_LOWHEAP_MS 30000
+// Screen asleep: nobody is watching, so poll just enough to keep the link
+// alive. Waking polls at once. A table reboot shorter than the 3-failure
+// grace (3 min here) goes unseen, so its connect edge (settings reload, time
+// push) waits for the next real drop.
+#define POLL_ASLEEP_MS 60000
 #define HEAP_LARGEST_WARN 20000
 #define FAIL_THRESHOLD 3
 
@@ -445,6 +451,9 @@ static void poll_task(void *arg)
                 poll_once();
                 state_lock();
                 delay_ms = s_low_heap ? POLL_LOWHEAP_MS : POLL_BASE_MS;
+                if (delay_ms < POLL_ASLEEP_MS && screen_sleep_is_asleep()) {
+                    delay_ms = POLL_ASLEEP_MS;
+                }
                 if (s_last_response_ms > (long)delay_ms) {
                     delay_ms = (uint32_t)s_last_response_ms;
                 }

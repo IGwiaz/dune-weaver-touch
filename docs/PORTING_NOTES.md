@@ -82,20 +82,31 @@ until `state==Idle && !running`, then apply settings, then run.
 
 ### Resilience
 - 503 `busy: low memory`: retry ×2, delay `0.3*2^n + rand(0,0.3)` s.
-- Timeout/conn-error: 1 retry after 0.5 s — except `$`-commands (0 retries).
+- Timeout/conn-error: 1 retry after 0.5 s — except `$`-commands and
+  `/sand_status` (0 retries: the poll loop is the retry, and on fw v0.2.10 a
+  refused connection is its 2 s low-memory window, which refuses a quick retry too).
 - Poll loop: 1 Hz base; drop tick if previous poll still in flight; interval =
-  `max(base, last_response_ms)`; base 30 s when `heap_largest < 20000`;
+  `max(base, last_response_ms)`; base 30 s when `heap_largest < 20000`, 60 s
+  while the screen sleeps (waking polls at once);
   3 consecutive failures ⇒ show disconnected but keep polling (auto-recover).
   Real boards answer in 0.1 s–14 s mid-pattern; that's why timeout is 12 s.
 - Friendly errors (timeouts stringify empty!): timeout → "The table didn't
   respond in time — it may be busy. Try again."; 401 → "The table rejected the
-  password…"; conn → "Can't reach the table. Check that it's powered on…".
+  password…"; conn → "Can't reach the table. Check that it's powered on…";
+  409 → "The table is drawing, paused or homing. Stop it, then try again."
 
 ### File ops (ESP3D upload protocol)
-- Upload: `POST /upload?path=<dir>` multipart with size field `<name>S` =
+- Upload: `POST /upload?path=<dir>&dontlist=yes` multipart with size field `<name>S` =
   `str(len(data))` and file part; use the Pi backend's convention (full SD path
-  as part name). Timeout 60 s.
+  as part name). Timeout 60 s. `dontlist=yes`, or the board answers with a
+  listing of `<dir>`. fw v0.2.8+ answers **409** while the table runs (a job,
+  or Run/Hold/Home/Jog), and a refused body ends in a reset, so
+  `fw_upload_playlist` reads `/sand_status` first and refuses itself.
 - `GET /upload?action=delete|createdir|rename&filename=&path=&dontlist=yes[&newname=]`.
+  `filename` is the BARE name (`x.txt`), relative to `path`: the firmware joins
+  the two, and a full `/playlists/x.txt` there drops the `/sd` mount (HTTP 500
+  "Cannot delete /playlists/x.txt No such file", seen on v0.2.10-rc2; Touch's
+  playlist delete sent that until 2026-11-28).
 
 ### Playlists on SD
 `/playlists/<name>.txt`, one SD-absolute path per line (`/patterns/x.thr`),
@@ -160,6 +171,11 @@ Green 5cb85c→00ff00, Cyan 5cb8b8→00ffff, Blue 5c7cc4→0000ff, Purple
   playlist", shuffle chip (state lives on the board), Play order chips
   (Loop forever/Play once), rest-between chips 0s/1m/5m/15m/30m/1h/2h/3h/4h/
   5h/6h/12h, clear chips. Deleting: "Its patterns stay in your library."
+  Each row's "<n> patterns" is cached by name (`s_counts`): a create, edit,
+  delete or Browse's "Add to playlist" sets its own count from the content it
+  sent (`page_playlists_saved`), so a reload reads only uncounted files; only
+  the connect edge forgets them all and re-reads (at most 12 a pass). Every
+  save used to re-read every file (~125 KB on DWMP's 12).
 - **Control**: connection card (status, password field, disconnect), tables on
   network (refresh + connect + manual address), table card (Home/Center/Edge,
   auto-play switch, Restart table = `$Bye`), screen card (sleep-after chips
