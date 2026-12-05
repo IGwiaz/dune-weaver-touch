@@ -33,6 +33,7 @@ static const char *TAG = "dwm";
 #define MANIFEST_MAX (1024 * 1024)     // a 10,000-pattern manifest is ~400 KB
 #define IO_BUF 4096
 #define REL_MAX 160
+#define PATH_LEN (REL_MAX + 32)        // "/sdcard/previews/" + a name of up to 120
 #define MANIFEST_REL "patterns.json"
 #define PREVIEW_DIR SDCARD_MOUNT "/previews"
 
@@ -130,7 +131,7 @@ static target_t target_from_query(httpd_req_t *req, char *abs, size_t abs_len)
             return TARGET_NONE;  // not allowed in a FAT name
         }
     }
-    int w = snprintf(abs, abs_len, PREVIEW_DIR "/%s", name);
+    int w = snprintf(abs, abs_len, PREVIEW_DIR "/%.120s", name);  // n <= 120, checked above
     if (w < 0 || (size_t)w >= abs_len) {
         return TARGET_NONE;
     }
@@ -169,8 +170,11 @@ static bool recv_all(httpd_req_t *req, uint8_t *dst, size_t len)
 // partial file. FAT's rename will not replace, hence the unlink between.
 static bool write_atomic(const char *path, const uint8_t *data, size_t len)
 {
-    char tmp[REL_MAX + 32];
-    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    char tmp[PATH_LEN + 8];             // room for any path plus ".tmp"
+    int w = snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    if (w < 0 || (size_t)w >= sizeof(tmp)) {
+        return false;
+    }
     FILE *f = fopen(tmp, "wb");
     if (f == NULL) {
         ESP_LOGE(TAG, "open %s: errno %d", tmp, errno);
@@ -204,7 +208,7 @@ static esp_err_t info_get(httpd_req_t *req)
     cJSON_AddStringToObject(o, "board", DWM_BOARD);
     bool card = card_ready();
     cJSON_AddBoolToObject(o, "card", card);
-    struct stat st;
+    struct stat st = {0};
     bool manifest = card && stat(SDCARD_MOUNT "/" MANIFEST_REL, &st) == 0;
     cJSON_AddBoolToObject(o, "manifest", manifest);
     cJSON_AddNumberToObject(o, "manifest_bytes", manifest ? (double)st.st_size : 0);
@@ -268,7 +272,7 @@ static esp_err_t list_get(httpd_req_t *req)
 
 static esp_err_t file_post(httpd_req_t *req)
 {
-    char path[REL_MAX + 32];
+    char path[PATH_LEN];
     target_t t = target_from_query(req, path, sizeof(path));
     if (t == TARGET_NONE) {
         return fail(req, "400 Bad Request", "path must be patterns.json or previews/<name>.bin");
@@ -326,7 +330,7 @@ static esp_err_t file_post(httpd_req_t *req)
 
 static esp_err_t file_delete(httpd_req_t *req)
 {
-    char path[REL_MAX + 32];
+    char path[PATH_LEN];
     if (target_from_query(req, path, sizeof(path)) == TARGET_NONE) {
         return fail(req, "400 Bad Request", "path must be patterns.json or previews/<name>.bin");
     }
