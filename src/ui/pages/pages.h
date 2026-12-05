@@ -20,3 +20,7 @@ void page_playlists_saved(const char *name, const char *content);
 // pointer and its strings are valid just for the duration of the lock you
 // already hold — copy anything you need to keep.
 const fw_str_list_t *page_browse_pattern_list(void);
+
+// Fork (Dune Weaver Manager): re-read the card's manifest and rebuild the grid
+// after the app rewrote patterns.json or previews over WiFi. LVGL ctx only.
+void page_browse_reload(void);

@@ -1,0 +1,254 @@
+// Host test for src/net/dwm_api.c (fork). Runs the real handlers against a
+// fake HTTP server and a temp folder standing in for the TF card:
+//
+//   tests/host/run.sh
+//
+// It checks what the panel accepts and refuses, and what lands on the card.
+#include <dirent.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <unistd.h>
+
+#include "esp_http_server.h"
+#include "esp_vfs_fat.h"
+#include "net/dwm_api.h"
+
+// ------------------------------------------------------------ fake server
+static httpd_uri_t s_routes[16];
+static int s_nroutes;
+static const char *s_body;
+static size_t s_body_len, s_body_pos;
+static char s_resp[1 << 16];
+static size_t s_resp_len;
+static char s_status[64];
+static int s_reloads, s_cache_clears;
+
+esp_err_t httpd_register_uri_handler(httpd_handle_t h, const httpd_uri_t *u)
+{
+    (void)h;
+    s_routes[s_nroutes++] = *u;
+    return ESP_OK;
+}
+
+int httpd_req_recv(httpd_req_t *r, char *buf, size_t len)
+{
+    (void)r;
+    size_t left = s_body_len - s_body_pos;
+    size_t n = len < left ? len : left;
+    if (n > 700) {
+        n = 700;  // arrive in pieces, as over WiFi
+    }
+    memcpy(buf, s_body + s_body_pos, n);
+    s_body_pos += n;
+    return (int)n;
+}
+
+esp_err_t httpd_req_get_url_query_str(httpd_req_t *r, char *buf, size_t len)
+{
+    const char *q = strchr(r->uri, '?');
+    if (q == NULL) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    if (strlen(q + 1) >= len) {
+        return ESP_FAIL;
+    }
+    strcpy(buf, q + 1);
+    return ESP_OK;
+}
+
+esp_err_t httpd_query_key_value(const char *qry, const char *key, char *val, size_t size)
+{
+    size_t klen = strlen(key);
+    for (const char *p = qry; p != NULL && *p != '\0';) {
+        const char *amp = strchr(p, '&');
+        size_t plen = amp != NULL ? (size_t)(amp - p) : strlen(p);
+        if (plen > klen && strncmp(p, key, klen) == 0 && p[klen] == '=') {
+            size_t vlen = plen - klen - 1;
+            if (vlen >= size) {
+                return ESP_FAIL;
+            }
+            memcpy(val, p + klen + 1, vlen);
+            val[vlen] = '\0';
+            return ESP_OK;
+        }
+        p = amp != NULL ? amp + 1 : NULL;
+    }
+    return ESP_ERR_NOT_FOUND;
+}
+
+esp_err_t httpd_resp_send_chunk(httpd_req_t *r, const char *buf, ssize_t len)
+{
+    (void)r;
+    if (buf == NULL) {
+        return ESP_OK;
+    }
+    size_t n = len < 0 ? strlen(buf) : (size_t)len;
+    memcpy(s_resp + s_resp_len, buf, n);
+    s_resp_len += n;
+    s_resp[s_resp_len] = '\0';
+    return ESP_OK;
+}
+esp_err_t httpd_resp_send(httpd_req_t *r, const char *buf, ssize_t len) { return httpd_resp_send_chunk(r, buf, len); }
+esp_err_t httpd_resp_set_status(httpd_req_t *r, const char *s) { (void)r; snprintf(s_status, sizeof(s_status), "%s", s); return ESP_OK; }
+esp_err_t httpd_resp_set_type(httpd_req_t *r, const char *t) { (void)r; (void)t; return ESP_OK; }
+esp_err_t httpd_resp_set_hdr(httpd_req_t *r, const char *f, const char *v) { (void)r; (void)f; (void)v; return ESP_OK; }
+
+// ------------------------------------------------------------ fake device
+esp_err_t sdcard_mount(void) { return ESP_OK; }
+bool sdcard_mounted(void) { return true; }
+void thr_preview_clear_ram(void) { s_cache_clears++; }
+bool lvgl_port_lock(uint32_t t) { (void)t; return true; }
+void lvgl_port_unlock(void) {}
+void page_browse_reload(void) { s_reloads++; }
+const char *ota_version(void) { return "0.1.7.1"; }
+esp_err_t esp_vfs_fat_info(const char *base, uint64_t *total, uint64_t *free_b)
+{
+    struct statvfs v;
+    if (statvfs(base, &v) != 0) {
+        return ESP_FAIL;
+    }
+    *total = (uint64_t)v.f_blocks * v.f_frsize;
+    *free_b = (uint64_t)v.f_bavail * v.f_frsize;
+    return ESP_OK;
+}
+
+// ------------------------------------------------------------ helpers
+static int s_fail;
+
+static void check(bool ok, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    printf("%s ", ok ? "ok  " : "FAIL");
+    vprintf(fmt, ap);
+    printf("\n");
+    va_end(ap);
+    if (!ok) {
+        s_fail++;
+    }
+}
+
+static int call(int method, const char *uri, const char *body, size_t len)
+{
+    char base[600];
+    snprintf(base, sizeof(base), "%s", uri);
+    char *q = strchr(base, '?');
+    if (q != NULL) {
+        *q = '\0';
+    }
+    httpd_req_t *r = calloc(1, sizeof(httpd_req_t));
+    snprintf((char *)r->uri, sizeof(r->uri), "%s", uri);
+    r->method = method;
+    r->content_len = len;
+    s_body = body;
+    s_body_len = len;
+    s_body_pos = 0;
+    s_resp_len = 0;
+    s_resp[0] = '\0';
+    strcpy(s_status, "200 OK");
+    for (int i = 0; i < s_nroutes; i++) {
+        if ((int)s_routes[i].method == method && strcmp(s_routes[i].uri, base) == 0) {
+            s_routes[i].handler(r);
+            free(r);
+            return atoi(s_status);
+        }
+    }
+    free(r);
+    return 404;
+}
+
+static long file_size(const char *rel)
+{
+    char p[512];
+    snprintf(p, sizeof(p), "%s/%s", SDCARD_MOUNT, rel);
+    struct stat st;
+    return stat(p, &st) == 0 ? (long)st.st_size : -1;
+}
+
+int main(void)
+{
+    esp_err_t reg = dwm_api_register(NULL);
+    check(reg == ESP_OK && s_nroutes == DWM_API_HANDLERS, "registers %d routes", s_nroutes);
+
+    int code = call(HTTP_GET, "/dwm/info", NULL, 0);
+    check(code == 200 && strstr(s_resp, "\"api\":1") && strstr(s_resp, "\"fw\":\"0.1.7.1\"") &&
+              strstr(s_resp, "\"manifest\":false"),
+          "info on an empty card: %s", s_resp);
+
+    char *tile = malloc(45000);
+    memset(tile, 0x5A, 45000);
+    code = call(HTTP_POST, "/dwm/file?path=previews%2FFlower%20of%20Life.thr.bin", tile, 45000);
+    check(code == 200 && file_size("previews/flower of life.thr.bin") == 45000,
+          "a tile is written, name decoded and lowercased (%d %s)", code, s_resp);
+    check(file_size("previews/flower of life.thr.bin.tmp") == -1, "no temp file left behind");
+
+    code = call(HTTP_POST, "/dwm/file?path=previews/flower+of+life.thr.bin", tile, 45000);
+    check(code == 200 && file_size("previews/flower of life.thr.bin") == 45000, "rewriting a tile replaces it");
+
+    code = call(HTTP_POST, "/dwm/file?path=previews/short.thr.bin", tile, 44999);
+    check(code == 400 && file_size("previews/short.thr.bin") == -1, "a tile of the wrong size is refused (%d)", code);
+
+    const char *bad_paths[] = {
+        "/dwm/file?path=previews/../patterns.json",
+        "/dwm/file?path=previews/..%2Fx.bin",
+        "/dwm/file?path=previews/sub/x.bin",
+        "/dwm/file?path=..%2F..%2Fetc.bin",
+        "/dwm/file?path=/sdcard/previews/x.bin",
+        "/dwm/file?path=previews/x.thr",
+        "/dwm/file?path=previews/.hidden.bin",
+        "/dwm/file?path=previews/a%3Ab.bin",
+        "/dwm/file?path=previews/bad%2",
+        "/dwm/file?path=settings.json",
+        "/dwm/file",
+    };
+    for (size_t i = 0; i < sizeof(bad_paths) / sizeof(*bad_paths); i++) {
+        code = call(HTTP_POST, bad_paths[i], tile, 45000);
+        check(code == 400, "refused: %s (%d)", bad_paths[i], code);
+    }
+
+    const char *manifest = "[\"sacred/flower of life.thr\",\"spiral.thr\"]";
+    code = call(HTTP_POST, "/dwm/file?path=patterns.json", manifest, strlen(manifest));
+    check(code == 200 && file_size("patterns.json") == (long)strlen(manifest), "the manifest is written");
+    const char *junk[] = {"{\"a\":1}", "[1,2]", "[\"ok\", nul", "not json"};
+    for (size_t i = 0; i < sizeof(junk) / sizeof(*junk); i++) {
+        code = call(HTTP_POST, "/dwm/file?path=patterns.json", junk[i], strlen(junk[i]));
+        check(code == 400 && file_size("patterns.json") == (long)strlen(manifest),
+              "a bad manifest is refused and the old one kept: %s", junk[i]);
+    }
+
+    code = call(HTTP_POST, "/dwm/file?path=previews/second.thr.bin", tile, 45000);
+    code = call(HTTP_GET, "/dwm/list", NULL, 0);
+    check(code == 200 && strstr(s_resp, "\"flower of life.thr.bin\"") && strstr(s_resp, "\"second.thr.bin\"") &&
+              !strstr(s_resp, ".tmp"),
+          "list: %s", s_resp);
+
+    code = call(HTTP_DELETE, "/dwm/file?path=previews/second.thr.bin", NULL, 0);
+    check(code == 200 && strstr(s_resp, "\"deleted\":true") && file_size("previews/second.thr.bin") == -1,
+          "delete a tile");
+    code = call(HTTP_DELETE, "/dwm/file?path=previews/second.thr.bin", NULL, 0);
+    check(code == 200 && strstr(s_resp, "\"deleted\":false"), "deleting it again is fine");
+    code = call(HTTP_DELETE, "/dwm/file?path=../x.bin", NULL, 0);
+    check(code == 400, "delete outside the card is refused");
+
+    code = call(HTTP_POST, "/dwm/reload", NULL, 0);
+    check(code == 200 && s_reloads == 1 && s_cache_clears == 1, "reload clears the tile cache and reloads Browse");
+
+    code = call(HTTP_GET, "/dwm/info", NULL, 0);
+    check(code == 200 && strstr(s_resp, "\"manifest\":true") && strstr(s_resp, "card_free"), "info after: %s", s_resp);
+
+    char big[300];
+    memset(big, 'a', sizeof(big) - 1);
+    big[sizeof(big) - 1] = '\0';
+    char uri[400];
+    snprintf(uri, sizeof(uri), "/dwm/file?path=previews/%s.bin", big);
+    code = call(HTTP_POST, uri, tile, 45000);
+    check(code == 400, "an over-long name is refused (%d)", code);
+
+    free(tile);
+    printf("%s\n", s_fail ? "FAILED" : "all ok");
+    return s_fail ? 1 : 0;
+}

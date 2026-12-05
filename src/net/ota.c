@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "app/jobs.h"
+#include "net/dwm_api.h"  // fork: Dune Weaver Manager API
 #include "esp_app_desc.h"
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
@@ -22,7 +23,18 @@
 // release ASSET url redirects to release-assets.githubusercontent.com and that
 // second host would cost another handshake. releases/<tag>/ is committed by
 // .github/workflows/release.yml for this reason.
-#define GH_LATEST_URL "https://api.github.com/repos/tuanchris/dune-weaver-touch/releases/latest"
+//
+// FORK: updates come from the repository this build was made from, so a panel
+// running the Dune Weaver Manager fork never "updates" itself back to upstream
+// (and loses the /dwm/ API). tools/fork_repo.py names the repo at build
+// time; a build without it falls back to upstream. See FORK.md.
+#if __has_include("net/dwm_fork_repo.h")
+#include "net/dwm_fork_repo.h"  // written by tools/fork_repo.py at build time
+#endif
+#ifndef DWT_GH_REPO
+#define DWT_GH_REPO "tuanchris/dune-weaver-touch"
+#endif
+#define GH_LATEST_URL "https://api.github.com/repos/" DWT_GH_REPO "/releases/latest"
 // The image name is PER PANEL. Both boards are esp32s3 and nothing else in the
 // release tells them apart, so a single firmware.bin would let an 800x480 panel
 // pull a 1024x600 build and come up unreadable. firmware.bin stays the 5B's
@@ -36,17 +48,17 @@
 // the update cleanly -- which is exactly what a Waveshare 5B now gets: that
 // board left release_spec.BOARDS in v0.1.6-rc2, so firmware.bin below is no
 // longer published and a 5B can no longer update itself.
-#define GH_IMAGE_FMT "https://raw.githubusercontent.com/tuanchris/dune-weaver-touch/main/releases/%s/firmware-crowpanel-adv-5.bin"
+#define GH_IMAGE_FMT "https://raw.githubusercontent.com/" DWT_GH_REPO "/main/releases/%s/firmware-crowpanel-adv-5.bin"
 #elif defined(BOARD_CROWPANEL_7)
 // Same rule for the original CrowPanel 7.0: its own board, its own image --
 // and a 4 MB flash on top, so a 16 MB image header asserts in flash init. No
 // release carries this file yet (tools/release_spec.py does not know the
 // board), so the update check 404s, which fails safe.
-#define GH_IMAGE_FMT "https://raw.githubusercontent.com/tuanchris/dune-weaver-touch/main/releases/%s/firmware-crowpanel-7.bin"
+#define GH_IMAGE_FMT "https://raw.githubusercontent.com/" DWT_GH_REPO "/main/releases/%s/firmware-crowpanel-7.bin"
 #elif defined(BOARD_PANEL_800X480)
-#define GH_IMAGE_FMT "https://raw.githubusercontent.com/tuanchris/dune-weaver-touch/main/releases/%s/firmware-800x480.bin"
+#define GH_IMAGE_FMT "https://raw.githubusercontent.com/" DWT_GH_REPO "/main/releases/%s/firmware-800x480.bin"
 #else
-#define GH_IMAGE_FMT "https://raw.githubusercontent.com/tuanchris/dune-weaver-touch/main/releases/%s/firmware.bin"
+#define GH_IMAGE_FMT "https://raw.githubusercontent.com/" DWT_GH_REPO "/main/releases/%s/firmware.bin"
 #endif
 // GitHub rejects API requests without one.
 #define GH_USER_AGENT "dune-weaver-touch"
@@ -514,7 +526,7 @@ esp_err_t ota_init(void)
     // on any stall.
     cfg.recv_wait_timeout = 20;
     cfg.send_wait_timeout = 20;
-    cfg.max_uri_handlers = 4;
+    cfg.max_uri_handlers = 4 + DWM_API_HANDLERS;
 
     esp_err_t err = httpd_start(&s_server, &cfg);
     if (err != ESP_OK) {
@@ -527,6 +539,7 @@ esp_err_t ota_init(void)
         .uri = "/updatefw", .method = HTTP_GET, .handler = updatefw_get};
     httpd_register_uri_handler(s_server, &post);
     httpd_register_uri_handler(s_server, &get);
+    dwm_api_register(s_server);  // fork: Dune Weaver Manager API
 
     const esp_partition_t *run = esp_ota_get_running_partition();
     ESP_LOGI(TAG, "update server up on :%d (fw=%s mcu=%s, running from %s)",

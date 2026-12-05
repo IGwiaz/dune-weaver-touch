@@ -1,0 +1,132 @@
+name: Sync with upstream
+
+# Dune Weaver Manager fork: once a day, bring in new releases of
+# tuanchris/dune-weaver-touch and publish each as this fork's next release,
+# with the /dwm/ API kept on top:
+#
+#   upstream v0.1.8  ->  merged into main  ->  version.txt 0.1.8.1
+#                    ->  test build  ->  tag v0.1.8.1  ->  Release workflow
+#
+# Nothing is published unless the merge is clean and the firmware builds. A
+# merge that needs a human opens an issue instead, and every panel keeps the
+# version it already runs. Run it by hand from the Actions tab any time.
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write   # push the merge and the tag
+  actions: write    # start the Release workflow (a tag pushed by a workflow starts nothing by itself)
+  issues: write     # say so when the merge needs a human
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      UPSTREAM: tuanchris/dune-weaver-touch
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Is there a newer upstream release?
+        id: check
+        run: |
+          LATEST="$(gh api "repos/$UPSTREAM/releases/latest" -q .tag_name)"
+          OURS="$(cat version.txt)"
+          echo "upstream latest: $LATEST, this fork: $OURS"
+          NEWER="$(python3 - "$LATEST" "$OURS" <<'PY'
+          import sys
+          sys.path.insert(0, "tools")
+          from release_spec import version_key
+          latest, ours = sys.argv[1], sys.argv[2]
+          base = ".".join(ours.lstrip("vV").split("-")[0].split(".")[:3])
+          print("yes" if version_key(latest) > version_key(base) else "no")
+          PY
+          )"
+          echo "latest=$LATEST" >> "$GITHUB_OUTPUT"
+          echo "newer=$NEWER" >> "$GITHUB_OUTPUT"
+          if [ "$NEWER" = "no" ]; then echo "::notice::Up to date with upstream $LATEST"; fi
+
+      - name: Merge it
+        if: steps.check.outputs.newer == 'yes'
+        id: merge
+        run: |
+          LATEST="${{ steps.check.outputs.latest }}"
+          VERSION="${LATEST#v}.1"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream "https://github.com/$UPSTREAM.git"
+          git fetch --no-tags upstream "refs/tags/$LATEST:refs/tags/upstream-$LATEST"
+          git merge --no-ff --no-commit "upstream-$LATEST" || true
+          # version.txt always differs (ours ends in .N): take the new version.
+          # Any OTHER conflict means upstream changed code the fork also touches.
+          CONFLICTS="$(git diff --name-only --diff-filter=U | grep -vx version.txt || true)"
+          if [ -n "$CONFLICTS" ]; then
+            echo "conflicts=$(echo $CONFLICTS)" >> "$GITHUB_OUTPUT"
+            git merge --abort
+            exit 1
+          fi
+          echo "$VERSION" > version.txt
+          git add version.txt
+          git commit -m "Merge upstream $LATEST as v$VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python
+        if: steps.merge.outcome == 'success'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Cache PlatformIO
+        if: steps.merge.outcome == 'success'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            ~/.espressif
+          key: platformio-sync-${{ runner.os }}-${{ hashFiles('platformio.ini', 'src/idf_component.yml') }}
+          restore-keys: platformio-sync-${{ runner.os }}-
+
+      - name: Test build (CrowPanel Advance 5.0)
+        if: steps.merge.outcome == 'success'
+        run: |
+          pip install -r requirements.txt
+          pio run -e crowpanel-adv-5
+
+      - name: Publish
+        if: steps.merge.outcome == 'success'
+        run: |
+          VERSION="${{ steps.merge.outputs.version }}"
+          LATEST="${{ steps.check.outputs.latest }}"
+          git push origin HEAD:main
+          git tag -a "v$VERSION" -m "Dune Weaver Touch v$VERSION (Dune Weaver Manager fork)" -m "Upstream $LATEST, plus the /dwm/ API that lets Dune Weaver Manager keep the panel's pattern card in step with the table over WiFi. See FORK.md.
+
+          Upstream notes: https://github.com/$UPSTREAM/releases/tag/$LATEST"
+          git push origin "v$VERSION"
+          gh workflow run release.yml --ref "v$VERSION"
+          echo "::notice::Released v$VERSION; the Release workflow is building it now"
+
+      - name: Ask for help
+        if: failure()
+        run: |
+          LATEST="${{ steps.check.outputs.latest }}"
+          TITLE="Couldn't bring in upstream $LATEST automatically"
+          if gh issue list --state open --search "$TITLE in:title" --json number -q '.[0].number' | grep -q .; then
+            exit 0
+          fi
+          gh issue create --title "$TITLE" --body "The daily sync with $UPSTREAM stopped before publishing anything, so every panel keeps the version it has.
+
+          Conflicting files (empty if the merge was fine and the build failed): ${{ steps.merge.outputs.conflicts }}
+
+          Run log: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+          Merge the tag by hand (\`git fetch upstream --tags && git merge $LATEST\`), keep the fork's changes listed in FORK.md, set version.txt to ${LATEST#v}.1, then push main and the tag v${LATEST#v}.1."

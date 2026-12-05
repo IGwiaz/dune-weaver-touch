@@ -889,6 +889,14 @@ static void refresh_clicked(lv_event_t *e)
     start_load(true);
 }
 
+// Fork (Dune Weaver Manager): see pages.h. A page not built yet loads on its own.
+void page_browse_reload(void)
+{
+    if (s_refresh_icon != NULL) {
+        start_load(false);
+    }
+}
+
 // Runs in the LVGL task (state takes the port lock before calling)
 static void on_state_changed(void)
 {

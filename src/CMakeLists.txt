@@ -11,6 +11,7 @@ idf_component_register(
         "net/discovery.c"
         "net/fw_client.c"
         "net/ota.c"
+        "net/dwm_api.c"
         "app/jobs.c"
         "app/sd_catalog.c"
         "app/state.c"

@@ -11,7 +11,9 @@
 # panel here now makes check_release fail until the manifest offers it.
 
 PROJECT = "dune-weaver-touch"
-REPO = "https://github.com/tuanchris/" + PROJECT
+# Fork: the manifest links point at the repo the release was built in.
+import os as _os
+REPO = "https://github.com/" + (_os.environ.get("GITHUB_REPOSITORY") or ("tuanchris/" + PROJECT))
 MCU = "esp32s3"
 
 # The offsets esptool writes to on a fresh install. These are NOT the generic
