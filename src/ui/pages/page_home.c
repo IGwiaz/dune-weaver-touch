@@ -14,11 +14,13 @@
 // gone quiet on (it sends an empty update at least once a minute), is drawn
 // dimmed and the panel asks the Manager to resend everything (/api/dash/hello)
 // with a growing pause until it does.
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "cJSON.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_lvgl_port.h"
 
@@ -110,9 +112,14 @@ static uint32_t s_last_contact;            // lv_tick of the last /dwm/dash*, 0 
 static uint32_t s_next_hello;              // lv_tick
 static uint32_t s_hello_wait = HELLO_FIRST_MS;
 static bool s_hello_busy;
-static lv_obj_t *s_level_scrim;
+static lv_obj_t *s_level_scrim;            // the hold popup: brightness, colour, whites
 static char s_level_tile[sizeof(((dash_tile_t *)0)->id)];
 static lv_obj_t *s_level_pct;
+static lv_obj_t *s_level_icon;
+static lv_obj_t *s_wheel_img;
+static lv_obj_t *s_wheel_mark;
+static lv_image_dsc_t s_wheel_dsc;         // built once, on the first colour popup
+static int s_wheel_w, s_wheel_h;
 
 static const char *icon_for(const char *key)
 {
@@ -204,11 +211,14 @@ static void head(lv_obj_t *tile, const char *icon, lv_color_t icon_color, const 
 
 typedef struct {
     lv_color_t text, text2, icon, accent;
+    bool dim;
 } ink_t;
 
 static void draw_toggle(lv_obj_t *tile, const dash_tile_t *t, bool on, const ink_t *k)
 {
-    head(tile, t->icon, on ? k->accent : k->icon, NULL, k->text);
+    // A light that is on shows its own colour (the Manager sends it as swatch)
+    lv_color_t ic = !on ? k->icon : (t->has_swatch && !k->dim) ? lv_color_hex(t->swatch) : k->accent;
+    head(tile, t->icon, ic, NULL, k->text);
     spacer(tile);
     line(tile, TH_FONT_TITLE, k->text, t->title);
     line(tile, TH_FONT_BODY, k->text2, t->sub);
@@ -362,7 +372,13 @@ static void draw_weather(lv_obj_t *tile, const dash_tile_t *t, const ink_t *k)
 static bool interactive(const dash_tile_t *t)
 {
     return !t->na && (t->style == DASH_STYLE_TOGGLE || t->style == DASH_STYLE_BUTTON ||
-                      t->style == DASH_STYLE_TABLE || t->can_level);
+                      t->style == DASH_STYLE_TABLE || t->can_level || t->can_color || t->can_temp);
+}
+
+// Hold opens the popup: brightness, and colour or whites where the light has them
+static bool holdable(const dash_tile_t *t)
+{
+    return !t->na && (t->can_level || t->can_color || t->can_temp);
 }
 
 static void draw_tile(int i)
@@ -383,6 +399,7 @@ static void draw_tile(int i)
         .text2 = dim ? th.text3 : th.text2,
         .icon = dim ? th.text3 : th.text2,
         .accent = dim ? th.text3 : th.accent,
+        .dim = dim,
     };
     bool lit = on && !t->na && (t->style == DASH_STYLE_TOGGLE || t->style == DASH_STYLE_TABLE);
     lv_obj_set_style_bg_color(tile, lit ? th.accent_soft : th.card, 0);
@@ -421,7 +438,7 @@ static void draw_tile(int i)
 }
 
 static void level_open(int i);
-static void post_tap(int i, const char *action, int value);
+static void post_action(int i, const char *action, cJSON *value);
 
 static void tile_event(lv_event_t *e)
 {
@@ -432,7 +449,7 @@ static void tile_event(lv_event_t *e)
     }
     const dash_tile_t *t = &m->tiles[i];
     if (lv_event_get_code(e) == LV_EVENT_LONG_PRESSED) {
-        if (t->can_level && !t->na) {
+        if (holdable(t)) {
             level_open(i);
         }
         return;
@@ -448,7 +465,7 @@ static void tile_event(lv_event_t *e)
         s_flip_at[i] = lv_tick_get();
         draw_tile(i);
     }
-    post_tap(i, "tap", -1);
+    post_action(i, "tap", NULL);
 }
 
 static void build_all(void)
@@ -497,7 +514,118 @@ static void build_all(void)
     }
 }
 
-// ------------------------------------------------------------------ level popup
+// ------------------------------------------------------------------ hold popup
+// Brightness for anything dimmable; for lights that can, a hue/saturation
+// wheel, colour presets and whites. Each choice is sent as it is made. The
+// presets match the Manager's (app/dashboard.py COLOR_PRESETS/WHITE_PRESETS).
+
+static const struct {
+    int16_t h;
+    int8_t s;
+    uint32_t rgb;  // the swatch: HSV at full value
+} COLOR_PRESETS[] = {
+    {0, 100, 0xff0000}, {30, 100, 0xff8000}, {55, 100, 0xffea00}, {120, 100, 0x00ff00},
+    {180, 100, 0x00ffff}, {230, 100, 0x002bff}, {275, 100, 0x9500ff}, {320, 70, 0xff4dc4},
+};
+static const struct {
+    int kelvin;
+    const char *name;
+    uint32_t rgb;  // black-body approximation, as the Manager's browser view draws it
+} WHITE_PRESETS[] = {{2700, "Warm", 0xffa757}, {4000, "Neutral", 0xffcea6}, {6500, "Cool", 0xfffefa}};
+
+#define WHEEL_D TH_S(180)
+#define SWATCH_D TH_S(36)
+#define MARK_D TH_S(22)
+
+static lv_color_t hsv(float h, float s)
+{
+    // HSV at full value: what Home Assistant's hs_color means
+    float c = s, hp = fmodf(h, 360.0f) / 60.0f;
+    float x = c * (1.0f - fabsf(fmodf(hp, 2.0f) - 1.0f));
+    float r = 0, g = 0, b = 0;
+    if (hp < 1) { r = c; g = x; }
+    else if (hp < 2) { r = x; g = c; }
+    else if (hp < 3) { g = c; b = x; }
+    else if (hp < 4) { g = x; b = c; }
+    else if (hp < 5) { r = x; b = c; }
+    else { r = c; b = x; }
+    float m = 1.0f - c;
+    return lv_color_make((uint8_t)((r + m) * 255.0f + 0.5f), (uint8_t)((g + m) * 255.0f + 0.5f),
+                         (uint8_t)((b + m) * 255.0f + 0.5f));
+}
+
+// The wheel, drawn once into PSRAM: hue round the rim (0 = red at the top,
+// clockwise, as the browser's conic gradient), saturation out from the white
+// centre. RGB565 plus an alpha plane (RGB565A8), so its anti-aliased edge
+// sits on whatever is behind it. Drawn TH_SQUARE_W wide so it is round on
+// the glass of non-square-pixel panels. ~95 KB at 800x480, kept for reuse.
+static bool wheel_build(void)
+{
+    if (s_wheel_dsc.data != NULL) {
+        return true;
+    }
+    int h = WHEEL_D, w = TH_SQUARE_W(WHEEL_D);
+    size_t n = (size_t)w * (size_t)h;
+    uint8_t *buf = heap_caps_malloc(n * 3, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (buf == NULL) {
+        buf = malloc(n * 3);
+    }
+    if (buf == NULL) {
+        return false;
+    }
+    uint16_t *px = (uint16_t *)buf;
+    uint8_t *alpha = buf + n * 2;
+    float rx = w / 2.0f, ry = h / 2.0f;
+    for (int y = 0; y < h; y++) {
+        float ny = (y + 0.5f - ry) / ry;
+        for (int x = 0; x < w; x++) {
+            float nx = (x + 0.5f - rx) / rx;
+            float r = sqrtf(nx * nx + ny * ny);
+            float cover = (1.0f - r) * ry + 0.5f;  // one pixel of edge blend
+            size_t i = (size_t)y * (size_t)w + (size_t)x;
+            if (cover <= 0.0f) {
+                px[i] = 0;
+                alpha[i] = 0;
+                continue;
+            }
+            float hue = atan2f(nx, -ny) * (180.0f / 3.14159265f);
+            if (hue < 0) {
+                hue += 360.0f;
+            }
+            lv_color_t c = hsv(hue, r > 1.0f ? 1.0f : r);
+            px[i] = (uint16_t)(((c.red >> 3) << 11) | ((c.green >> 2) << 5) | (c.blue >> 3));
+            alpha[i] = cover >= 1.0f ? 255 : (uint8_t)(cover * 255.0f);
+        }
+    }
+    s_wheel_w = w;
+    s_wheel_h = h;
+    memset(&s_wheel_dsc, 0, sizeof(s_wheel_dsc));
+    s_wheel_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+    s_wheel_dsc.header.cf = LV_COLOR_FORMAT_RGB565A8;
+    s_wheel_dsc.header.w = (uint32_t)w;
+    s_wheel_dsc.header.h = (uint32_t)h;
+    s_wheel_dsc.header.stride = (uint32_t)w * 2;  // of the colour plane; the alpha plane follows
+    s_wheel_dsc.data_size = (uint32_t)(n * 3);
+    s_wheel_dsc.data = buf;
+    return true;
+}
+
+static void wheel_place(int hue, int sat)
+{
+    if (s_wheel_mark == NULL) {
+        return;
+    }
+    float a = hue * (3.14159265f / 180.0f), r = sat / 100.0f;
+    int cx = (int)(s_wheel_w / 2.0f + sinf(a) * r * s_wheel_w / 2.0f);
+    int cy = (int)(s_wheel_h / 2.0f - cosf(a) * r * s_wheel_h / 2.0f);
+    // the mark's box is the wheel's plus MARK_D/2 all round, so it never clips
+    lv_obj_set_pos(s_wheel_mark, cx + MARK_D / 2 - TH_SQUARE_W(MARK_D) / 2, cy);
+    lv_obj_set_style_bg_color(s_wheel_mark, hsv((float)hue, sat / 100.0f), 0);
+    lv_obj_remove_flag(s_wheel_mark, LV_OBJ_FLAG_HIDDEN);
+    if (s_level_icon != NULL) {
+        lv_obj_set_style_text_color(s_level_icon, hsv((float)hue, sat / 100.0f), 0);
+    }
+}
 
 static void level_close(void)
 {
@@ -505,6 +633,9 @@ static void level_close(void)
         lv_obj_delete(s_level_scrim);
         s_level_scrim = NULL;
         s_level_pct = NULL;
+        s_level_icon = NULL;
+        s_wheel_img = NULL;
+        s_wheel_mark = NULL;
     }
 }
 
@@ -531,8 +662,119 @@ static void level_slider_event(lv_event_t *e)
     }
     int i = dash_find(s_level_tile);  // RELEASED: send it
     if (i >= 0) {
-        post_tap(i, "level", v);
+        post_action(i, "level", cJSON_CreateNumber(v));
     }
+}
+
+static void send_colour(int hue, int sat)
+{
+    int i = dash_find(s_level_tile);
+    if (i < 0) {
+        return;
+    }
+    cJSON *v = cJSON_CreateObject();
+    cJSON_AddNumberToObject(v, "h", hue);
+    cJSON_AddNumberToObject(v, "s", sat);
+    post_action(i, "color", v);
+}
+
+static void wheel_event(lv_event_t *e)
+{
+    lv_indev_t *indev = lv_indev_active();
+    if (indev == NULL) {
+        return;
+    }
+    lv_point_t p;
+    lv_indev_get_point(indev, &p);
+    lv_area_t a;
+    lv_obj_get_coords(s_wheel_img, &a);
+    float nx = (p.x - a.x1 + 0.5f - s_wheel_w / 2.0f) / (s_wheel_w / 2.0f);
+    float ny = (p.y - a.y1 + 0.5f - s_wheel_h / 2.0f) / (s_wheel_h / 2.0f);
+    float r = sqrtf(nx * nx + ny * ny);
+    float hue = atan2f(nx, -ny) * (180.0f / 3.14159265f);
+    int h = ((int)(hue + 360.5f)) % 360;
+    int sat = (int)((r > 1.0f ? 1.0f : r) * 100.0f + 0.5f);
+    wheel_place(h, sat);
+    if (lv_event_get_code(e) == LV_EVENT_RELEASED) {
+        send_colour(h, sat);
+    }
+}
+
+static void colour_preset_clicked(lv_event_t *e)
+{
+    int k = (int)(intptr_t)lv_event_get_user_data(e);
+    wheel_place(COLOR_PRESETS[k].h, COLOR_PRESETS[k].s);
+    send_colour(COLOR_PRESETS[k].h, COLOR_PRESETS[k].s);
+}
+
+static void white_preset_clicked(lv_event_t *e)
+{
+    int k = (int)(intptr_t)lv_event_get_user_data(e);
+    int i = dash_find(s_level_tile);
+    if (s_wheel_mark != NULL) {
+        lv_obj_add_flag(s_wheel_mark, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (s_level_icon != NULL) {
+        lv_obj_set_style_text_color(s_level_icon, lv_color_hex(WHITE_PRESETS[k].rgb), 0);
+    }
+    if (i >= 0) {
+        post_action(i, "temp", cJSON_CreateNumber(WHITE_PRESETS[k].kelvin));
+    }
+}
+
+// A round touch target in a preset colour (TH_SQUARE_W keeps it round on glass)
+static lv_obj_t *swatch(lv_obj_t *parent, uint32_t rgb, lv_event_cb_t cb, int k)
+{
+    lv_obj_t *b = box(parent);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(b, TH_SQUARE_W(SWATCH_D), SWATCH_D);
+    lv_obj_set_ext_click_area(b, (TH_TOUCH_TARGET - SWATCH_D) / 2);
+    lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(rgb), 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(b, th.border, 0);
+    lv_obj_set_style_border_width(b, 2, 0);
+    lv_obj_set_style_border_color(b, th.text, LV_STATE_PRESSED);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, (void *)(intptr_t)k);
+    return b;
+}
+
+// "Warm" / "Neutral" / "Cool": a pill with the white's colour as a dot
+static void white_pill(lv_obj_t *parent, int k)
+{
+    lv_obj_t *b = box(parent);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(b, LV_SIZE_CONTENT, SWATCH_D);
+    lv_obj_set_ext_click_area(b, (TH_TOUCH_TARGET - SWATCH_D) / 2);
+    lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(b, th.card, 0);
+    lv_obj_set_style_bg_color(b, th.pressed, LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(b, th.border, 0);
+    lv_obj_set_style_border_width(b, 1, 0);
+    lv_obj_set_style_pad_left(b, TH_SPACE_SM, 0);
+    lv_obj_set_style_pad_right(b, TH_SPACE_MD, 0);
+    lv_obj_set_style_pad_column(b, TH_SPACE_SM, 0);
+    lv_obj_set_flex_flow(b, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(b, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_t *dot = box(b);
+    int d = SWATCH_D - 2 * TH_SPACE_SM;
+    lv_obj_set_size(dot, TH_SQUARE_W(d), d);
+    lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(dot, lv_color_hex(WHITE_PRESETS[k].rgb), 0);
+    lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(dot, th.border, 0);
+    lv_obj_set_style_border_width(dot, 1, 0);
+    text(b, TH_FONT_BODY, th.text, WHITE_PRESETS[k].name);
+    lv_obj_add_event_cb(b, white_preset_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)k);
+}
+
+static lv_obj_t *wrap_row(lv_obj_t *parent)
+{
+    lv_obj_t *r = row(parent, TH_SPACE_SM);
+    lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_style_pad_row(r, TH_SPACE_SM, 0);
+    return r;
 }
 
 static void level_open(int i)
@@ -541,6 +783,11 @@ static void level_open(int i)
     const dash_tile_t *t = &dash_model()->tiles[i];
     strlcpy(s_level_tile, t->id, sizeof(s_level_tile));
     int level = t->level >= 0 ? t->level : (t->on ? 100 : 0);
+    bool colour = t->can_color && wheel_build();
+    int whites = 0;
+    for (size_t k = 0; t->can_temp && k < sizeof(WHITE_PRESETS) / sizeof(WHITE_PRESETS[0]); k++) {
+        whites += WHITE_PRESETS[k].kelvin >= t->kmin && WHITE_PRESETS[k].kelvin <= t->kmax;
+    }
 
     lv_obj_t *scrim = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(scrim);
@@ -554,7 +801,8 @@ static void level_open(int i)
 
     lv_obj_t *card = box(scrim);
     lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);  // a tap on the card is not a tap outside
-    lv_obj_set_size(card, TH_S(420), LV_SIZE_CONTENT);
+    // 624: room for all eight colour presets in one row beside the wheel
+    lv_obj_set_size(card, colour ? TH_S(624) : whites ? TH_S(460) : TH_S(420), LV_SIZE_CONTENT);
     lv_obj_center(card);
     lv_obj_set_style_bg_color(card, th.surface, 0);
     lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
@@ -567,37 +815,87 @@ static void level_open(int i)
     lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
     lv_obj_t *r = row(card, TH_SPACE_SM);
-    text(r, F_ICON, th.accent, icon_for(t->icon));
+    s_level_icon = text(r, F_ICON, t->on && t->has_swatch ? lv_color_hex(t->swatch) : th.accent, icon_for(t->icon));
     lv_obj_t *title = text(r, TH_FONT_TITLE, th.text, t->title);
     lv_obj_set_width(title, 1);
     lv_obj_set_flex_grow(title, 1);
     lv_label_set_long_mode(title, LV_LABEL_LONG_MODE_DOTS);
     s_level_pct = text(r, F_VALUE, th.text, "");
-    lv_label_set_text_fmt(s_level_pct, "%d%%", level);
+    if (t->can_level) {
+        lv_label_set_text_fmt(s_level_pct, "%d%%", level);
+    }
 
-    // The Light page's DwSlider recipe, in a knob-high strip so the knob
-    // overhanging the 12 px track does not crowd its neighbours
-    lv_obj_t *strip = box(card);
-    lv_obj_set_size(strip, LV_PCT(100), TH_S(42));
-    lv_obj_set_style_pad_hor(strip, TH_S(21), 0);  // the knob at 0 and 100
-    lv_obj_t *s = lv_slider_create(strip);
-    lv_obj_set_size(s, LV_PCT(100), TH_S(12));
-    lv_obj_center(s);
-    lv_slider_set_range(s, 0, 100);
-    lv_slider_set_value(s, level, LV_ANIM_OFF);
-    lv_obj_set_style_bg_color(s, th.pressed, LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(s, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_radius(s, LV_RADIUS_CIRCLE, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(s, th.accent, LV_PART_INDICATOR);
-    lv_obj_set_style_bg_opa(s, LV_OPA_COVER, LV_PART_INDICATOR);
-    lv_obj_set_style_radius(s, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(s, th.accent, LV_PART_KNOB);
-    lv_obj_set_style_bg_opa(s, LV_OPA_COVER, LV_PART_KNOB);
-    lv_obj_set_style_radius(s, LV_RADIUS_CIRCLE, LV_PART_KNOB);
-    lv_obj_set_style_pad_all(s, TH_S(15), LV_PART_KNOB);
-    lv_obj_set_style_bg_color(s, th.accent_pressed, LV_PART_KNOB | LV_STATE_PRESSED);
-    lv_obj_add_event_cb(s, level_slider_event, LV_EVENT_VALUE_CHANGED, NULL);
-    lv_obj_add_event_cb(s, level_slider_event, LV_EVENT_RELEASED, NULL);
+    // Wheel on the left, everything else beside it (or just stacked, without one)
+    lv_obj_t *side = card;
+    if (colour) {
+        lv_obj_t *body = row(card, TH_SPACE_XL);
+        lv_obj_t *wbox = box(body);  // the wheel plus room for the mark at its rim
+        lv_obj_set_size(wbox, s_wheel_w + MARK_D, s_wheel_h + MARK_D);
+        s_wheel_img = lv_image_create(wbox);
+        lv_image_set_src(s_wheel_img, &s_wheel_dsc);
+        lv_obj_set_pos(s_wheel_img, MARK_D / 2, MARK_D / 2);
+        lv_obj_add_flag(s_wheel_img, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(s_wheel_img, LV_OBJ_FLAG_PRESS_LOCK);  // a drag off the rim keeps steering
+        lv_obj_add_event_cb(s_wheel_img, wheel_event, LV_EVENT_PRESSED, NULL);
+        lv_obj_add_event_cb(s_wheel_img, wheel_event, LV_EVENT_PRESSING, NULL);
+        lv_obj_add_event_cb(s_wheel_img, wheel_event, LV_EVENT_RELEASED, NULL);
+        s_wheel_mark = box(wbox);
+        lv_obj_set_size(s_wheel_mark, TH_SQUARE_W(MARK_D), MARK_D);
+        lv_obj_set_style_radius(s_wheel_mark, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_opa(s_wheel_mark, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(s_wheel_mark, lv_color_white(), 0);
+        lv_obj_set_style_border_width(s_wheel_mark, TH_S(3), 0);
+        lv_obj_set_style_outline_color(s_wheel_mark, lv_color_black(), 0);
+        lv_obj_set_style_outline_width(s_wheel_mark, 1, 0);
+        lv_obj_set_style_outline_opa(s_wheel_mark, LV_OPA_50, 0);
+        lv_obj_add_flag(s_wheel_mark, LV_OBJ_FLAG_HIDDEN);
+        if (t->on && t->hue >= 0 && t->sat >= 0 && t->kelvin < 0) {
+            wheel_place(t->hue, t->sat);
+        }
+        side = box(body);
+        lv_obj_set_size(side, 1, LV_SIZE_CONTENT);
+        lv_obj_set_flex_grow(side, 1);
+        lv_obj_set_flex_flow(side, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_style_pad_row(side, TH_SPACE_MD, 0);
+        lv_obj_t *cr = wrap_row(side);
+        for (size_t k = 0; k < sizeof(COLOR_PRESETS) / sizeof(COLOR_PRESETS[0]); k++) {
+            swatch(cr, COLOR_PRESETS[k].rgb, colour_preset_clicked, (int)k);
+        }
+    }
+    if (whites) {
+        lv_obj_t *wr = wrap_row(side);
+        for (size_t k = 0; k < sizeof(WHITE_PRESETS) / sizeof(WHITE_PRESETS[0]); k++) {
+            if (WHITE_PRESETS[k].kelvin >= t->kmin && WHITE_PRESETS[k].kelvin <= t->kmax) {
+                white_pill(wr, (int)k);
+            }
+        }
+    }
+
+    if (t->can_level) {
+        // The Light page's DwSlider recipe, in a knob-high strip so the knob
+        // overhanging the 12 px track does not crowd its neighbours
+        lv_obj_t *strip = box(side);
+        lv_obj_set_size(strip, LV_PCT(100), TH_S(42));
+        lv_obj_set_style_pad_hor(strip, TH_S(21), 0);  // the knob at 0 and 100
+        lv_obj_t *s = lv_slider_create(strip);
+        lv_obj_set_size(s, LV_PCT(100), TH_S(12));
+        lv_obj_center(s);
+        lv_slider_set_range(s, 0, 100);
+        lv_slider_set_value(s, level, LV_ANIM_OFF);
+        lv_obj_set_style_bg_color(s, th.pressed, LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(s, LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_set_style_radius(s, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+        lv_obj_set_style_bg_color(s, th.accent, LV_PART_INDICATOR);
+        lv_obj_set_style_bg_opa(s, LV_OPA_COVER, LV_PART_INDICATOR);
+        lv_obj_set_style_radius(s, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
+        lv_obj_set_style_bg_color(s, th.accent, LV_PART_KNOB);
+        lv_obj_set_style_bg_opa(s, LV_OPA_COVER, LV_PART_KNOB);
+        lv_obj_set_style_radius(s, LV_RADIUS_CIRCLE, LV_PART_KNOB);
+        lv_obj_set_style_pad_all(s, TH_S(15), LV_PART_KNOB);
+        lv_obj_set_style_bg_color(s, th.accent_pressed, LV_PART_KNOB | LV_STATE_PRESSED);
+        lv_obj_add_event_cb(s, level_slider_event, LV_EVENT_VALUE_CHANGED, NULL);
+        lv_obj_add_event_cb(s, level_slider_event, LV_EVENT_RELEASED, NULL);
+    }
 
     lv_obj_t *done = ui_pill_button(card, "Done", th.accent, true);
     lv_obj_set_width(done, TH_S(120));
@@ -688,11 +986,13 @@ static bool submit_call(const char *route, cJSON *body, const char *tile, bool h
     return true;
 }
 
-static void post_tap(int i, const char *action, int value)
+// value: owned (deleted here), NULL for a plain tap
+static void post_action(int i, const char *action, cJSON *value)
 {
     const dash_t *m = dash_model();
     const dash_tile_t *t = &m->tiles[i];
     if (m->manager[0] == '\0') {
+        cJSON_Delete(value);
         s_flip_mask &= ~(1u << i);
         draw_tile(i);
         ui_show_error("This dashboard doesn't know where Dune Weaver Manager is. Open the "
@@ -702,8 +1002,8 @@ static void post_tap(int i, const char *action, int value)
     cJSON *b = cJSON_CreateObject();
     cJSON_AddStringToObject(b, "tile", t->id);
     cJSON_AddStringToObject(b, "action", action);
-    if (value >= 0) {
-        cJSON_AddNumberToObject(b, "value", value);
+    if (value != NULL) {
+        cJSON_AddItemToObject(b, "value", value);
     }
     if (!submit_call("/api/dash/tap", b, t->id, false)) {
         s_flip_mask &= ~(1u << i);

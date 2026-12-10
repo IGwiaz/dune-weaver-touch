@@ -157,6 +157,24 @@ static void set_values(dash_tile_t *t, const cJSON *o)
     t->can_level = get_bool(o, "can_level");
     t->level = get_pct(o, "level");
     t->progress = get_pct(o, "progress");
+    t->can_color = get_bool(o, "can_color");
+    t->can_temp = get_bool(o, "can_temp");
+    t->hue = -1;
+    t->sat = -1;
+    const cJSON *hs = cJSON_GetObjectItemCaseSensitive(o, "hs");
+    if (cJSON_GetArraySize(hs) == 2 && cJSON_IsNumber(cJSON_GetArrayItem(hs, 0)) &&
+        cJSON_IsNumber(cJSON_GetArrayItem(hs, 1))) {
+        double h = cJSON_GetArrayItem(hs, 0)->valuedouble, sv = cJSON_GetArrayItem(hs, 1)->valuedouble;
+        if (h == h && sv == sv && h > -1e6 && h < 1e6) {  // not NaN, and fmod-free range
+            int hi = (int)(h + 0.5) % 360;
+            t->hue = (int16_t)(hi < 0 ? hi + 360 : hi);
+            t->sat = (int8_t)(sv < 0 ? 0 : sv > 100 ? 100 : (int)(sv + 0.5));
+        }
+    }
+    int k = -1;
+    t->kelvin = get_int(o, "kelvin", &k) && k > 0 ? k : -1;
+    t->kmin = get_int(o, "kmin", &k) && k > 0 ? k : 2000;
+    t->kmax = get_int(o, "kmax", &k) && k > t->kmin ? k : 6500;
     t->ndays = 0;
     const cJSON *days = cJSON_GetObjectItemCaseSensitive(o, "days");
     const cJSON *d;

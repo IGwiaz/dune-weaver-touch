@@ -13,11 +13,13 @@ with two additions for Dune Weaver Manager (a self-hosted Docker app):
   day), a clock and the table itself. The Manager talks to Home Assistant and
   works out every value; the panel draws what it is sent and posts taps back.
   The tab stays hidden until the Manager sends a dashboard, then opens the
-  panel. Hold a dimmable light (or a blind or fan) for its slider.
+  panel. Hold a dimmable light (or a blind or fan) for its slider; colour
+  lights also get a colour wheel, eight colour presets and warm, neutral and
+  cool whites (since v0.1.7.3), and a light that is on shows its colour.
 
 Everything else is upstream, unchanged. Versions follow upstream with a fourth
-number: `v0.1.7.1` is upstream `v0.1.7` plus the card API, and `v0.1.7.2` adds
-Home on the same upstream release.
+number: `v0.1.7.1` is upstream `v0.1.7` plus the card API, `v0.1.7.2` adds
+Home and `v0.1.7.3` its colour picker, all on the same upstream release.
 
 ## The API
 
@@ -39,8 +41,9 @@ half-written file. Nothing but the manifest and the tiles can be written (and
 `dash.json`, the last dashboard, which only `/dwm/dash` writes).
 
 Home's bodies are described in `src/app/dash.h`. The panel calls the Manager
-back on two routes: `POST {manager}/api/dash/tap` (`{"tile","action":"tap"}`
-or `"level"` with a `value`), and `POST {manager}/api/dash/hello` when it has
+back on two routes: `POST {manager}/api/dash/tap` (`{"tile","action":"tap"}`,
+or `"level"` with a `value` of 0-100, `"color"` with `{"h":0-359,"s":0-100}`,
+`"temp"` with kelvin), and `POST {manager}/api/dash/hello` when it has
 a dashboard it can't vouch for: the copy it saved before a restart, or one the
 Manager has gone quiet on (it sends an empty update at least once a minute;
 after three minutes of silence the tiles dim). Until the Manager answers, the

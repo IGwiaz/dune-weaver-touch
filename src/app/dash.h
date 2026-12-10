@@ -11,8 +11,10 @@
 //            WHOLE value set, so it replaces what the tile had
 //
 // Values: style, title, icon, sub, value, unit, swatch, on, na, hot, can_level,
-// level, progress, days[{d,icon,hi,lo,rain}]. Unknown keys are ignored, so the
-// Manager can grow new ones without breaking older panels.
+// level, progress, days[{d,icon,hi,lo,rain}], and for lights can_color,
+// can_temp, kmin, kmax, hs [h, s], kelvin (swatch is then the light's colour).
+// Unknown keys are ignored, so the Manager can grow new ones without breaking
+// older panels.
 //
 // No locking here: the model is only touched with the LVGL lock held (the
 // /dwm/ handlers take it), which is also what page_home draws under.
@@ -64,6 +66,12 @@ typedef struct {
     bool on, na, hot, can_level;
     int level;        // 0..100, -1 none
     int progress;     // 0..100, -1 none
+    bool can_color;   // a light that takes any colour (hue/saturation)
+    bool can_temp;    // a light with a white temperature
+    int16_t hue;      // 0..359, -1 unknown (a colour light that is on)
+    int8_t sat;       // 0..100, -1 unknown
+    int kelvin;       // -1 unless it is showing a white
+    int kmin, kmax;   // its white range
     uint8_t ndays;
     dash_day_t days[DASH_MAX_DAYS];
 } dash_tile_t;

@@ -300,6 +300,19 @@ int main(void)
     check(code == 200 && s_home_changes == 1 && !a->on && a->level == -1 && !a->can_level,
           "values replace a tile's values; an unknown tile is skipped (%d)", code);
     check(a->x == 0 && a->w == 2 && strcmp(a->id, "a") == 0, "geometry survives a values update");
+    check(!a->can_color && a->hue == -1 && a->kelvin == -1 && a->kmin == 2000 && a->kmax == 6500,
+          "no colour fields: a plain light");
+    const char *colour = "{\"rev\":7,\"tiles\":{\"a\":{\"style\":\"toggle\",\"on\":true,\"can_color\":true,"
+                         "\"can_temp\":true,\"kmin\":2200,\"kmax\":6500,\"hs\":[359.6,81.2],\"swatch\":\"#3034ff\"}}}";
+    code = call(HTTP_POST, "/dwm/dash/values", colour, strlen(colour));
+    check(code == 200 && a->can_color && a->can_temp && a->hue == 0 && a->sat == 81 && a->kmin == 2200 &&
+              a->has_swatch && a->swatch == 0x3034ff && a->kelvin == -1,
+          "a colour light: hs rounded (359.6 -> 0), its range and colour (hue %d sat %d)", a->hue, a->sat);
+    const char *white = "{\"rev\":7,\"tiles\":{\"a\":{\"on\":false,\"can_temp\":true,\"kelvin\":2700,"
+                        "\"kmin\":3000,\"kmax\":2000,\"hs\":[\"x\",1]}}}";
+    code = call(HTTP_POST, "/dwm/dash/values", white, strlen(white));
+    check(code == 200 && a->kelvin == 2700 && a->hue == -1 && a->kmin == 3000 && a->kmax == 6500,
+          "a white light; a nonsense range and hs are ignored");
     const char *beat = "{\"rev\":7,\"tiles\":{}}";
     code = call(HTTP_POST, "/dwm/dash/values", beat, strlen(beat));
     check(code == 200, "an empty update (heartbeat) is fine");
