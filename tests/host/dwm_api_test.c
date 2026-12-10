@@ -15,6 +15,7 @@
 
 #include "esp_http_server.h"
 #include "esp_vfs_fat.h"
+#include "app/dash.h"
 #include "net/dwm_api.h"
 
 // ------------------------------------------------------------ fake server
@@ -104,6 +105,13 @@ void thr_preview_clear_ram(void) { s_cache_clears++; }
 bool lvgl_port_lock(uint32_t t) { (void)t; return true; }
 void lvgl_port_unlock(void) {}
 void page_browse_reload(void) { s_reloads++; }
+static int s_home_changes;
+void page_home_changed(void)
+{
+    bool all;
+    dash_take_dirty(&all);
+    s_home_changes++;
+}
 const char *ota_version(void) { return "0.1.7.1"; }
 esp_err_t esp_vfs_fat_info(const char *base, uint64_t *total, uint64_t *free_b)
 {
@@ -175,7 +183,7 @@ int main(void)
     check(reg == ESP_OK && s_nroutes == DWM_API_HANDLERS, "registers %d routes", s_nroutes);
 
     int code = call(HTTP_GET, "/dwm/info", NULL, 0);
-    check(code == 200 && strstr(s_resp, "\"api\":1") && strstr(s_resp, "\"fw\":\"0.1.7.1\"") &&
+    check(code == 200 && strstr(s_resp, "\"api\":2") && strstr(s_resp, "\"fw\":\"0.1.7.1\"") &&
               strstr(s_resp, "\"manifest\":false"),
           "info on an empty card: %s", s_resp);
 
@@ -247,6 +255,106 @@ int main(void)
     snprintf(uri, sizeof(uri), "/dwm/file?path=previews/%s.bin", big);
     code = call(HTTP_POST, uri, tile, 45000);
     check(code == 400, "an over-long name is refused (%d)", code);
+
+    // ---------------------------------------------------- dashboard (API 2)
+    code = call(HTTP_GET, "/dwm/info", NULL, 0);
+    check(code == 200 && strstr(s_resp, "\"api\":2") && strstr(s_resp, "\"dash_rev\":-1"),
+          "info: API 2, no dashboard yet");
+
+    const char *layout =
+        "{\"v\":1,\"rev\":7,\"manager\":\"http://10.0.0.5:1111/\",\"cols\":4,\"rows\":3,\"tiles\":["
+        "{\"id\":\"a\",\"x\":0,\"y\":0,\"w\":2,\"h\":1,\"style\":\"toggle\",\"title\":\"Lamp\",\"icon\":\"bulb\","
+        "\"on\":true,\"level\":40,\"can_level\":true,\"sub\":\"40%\"},"
+        "{\"id\":\"w\",\"x\":2,\"y\":0,\"w\":2,\"h\":1,\"style\":\"weather\",\"value\":\"7\u00b0\","
+        "\"days\":[{\"d\":\"Today\",\"icon\":\"sun\",\"hi\":\"8\",\"lo\":3},{\"d\":\"Fri\",\"hi\":9.5,\"lo\":\"\"}]},"
+        "{\"id\":\"e\",\"x\":0,\"y\":1,\"w\":1,\"h\":1,\"style\":\"event\",\"swatch\":\"#4caf50\",\"hot\":true,"
+        "\"value\":\"Bins\"},"
+        "{\"id\":\"n\",\"x\":1,\"y\":1,\"w\":1,\"h\":1}"
+        "]}";
+    s_home_changes = 0;
+    code = call(HTTP_POST, "/dwm/dash", layout, strlen(layout));
+    const dash_t *d = dash_model();
+    check(code == 200 && s_home_changes == 1 && d->loaded && !d->restored && d->rev == 7 && d->count == 4,
+          "a layout is taken and drawn (%d: %s)", code, s_resp);
+    check(strcmp(d->manager, "http://10.0.0.5:1111") == 0, "manager address kept, trailing / dropped: %s",
+          d->manager);
+    check(file_size(DASH_FILE_REL) == (long)strlen(layout) && file_size(DASH_FILE_REL ".tmp") == -1,
+          "the layout is kept on the card");
+    const dash_tile_t *a = &d->tiles[0], *w = &d->tiles[1], *e = &d->tiles[2], *n = &d->tiles[3];
+    check(a->style == DASH_STYLE_TOGGLE && a->on && a->level == 40 && a->can_level && a->w == 2 &&
+              strcmp(a->title, "Lamp") == 0 && a->progress == -1,
+          "toggle values parsed");
+    check(w->style == DASH_STYLE_WEATHER && w->ndays == 2 && strcmp(w->days[0].lo, "3") == 0 &&
+              strcmp(w->days[1].hi, "9.5") == 0 && w->days[1].lo[0] == '\0' && w->days[0].rain == -1 &&
+              strcmp(w->value, "7\xC2\xB0") == 0,
+          "weather days parsed, numbers or strings");
+    check(e->has_swatch && e->swatch == 0x4caf50 && e->hot, "event swatch and hot parsed");
+    check(n->style == DASH_STYLE_NONE && n->level == -1, "a tile without values yet");
+    code = call(HTTP_GET, "/dwm/info", NULL, 0);
+    check(strstr(s_resp, "\"dash_rev\":7") && strstr(s_resp, "\"dash_tiles\":4"), "info reports the dashboard");
+
+    const char *values = "{\"rev\":7,\"tiles\":{\"a\":{\"style\":\"toggle\",\"title\":\"Lamp\",\"on\":false},"
+                         "\"gone\":{\"style\":\"value\"}}}";
+    s_home_changes = 0;
+    code = call(HTTP_POST, "/dwm/dash/values", values, strlen(values));
+    check(code == 200 && s_home_changes == 1 && !a->on && a->level == -1 && !a->can_level,
+          "values replace a tile's values; an unknown tile is skipped (%d)", code);
+    check(a->x == 0 && a->w == 2 && strcmp(a->id, "a") == 0, "geometry survives a values update");
+    const char *beat = "{\"rev\":7,\"tiles\":{}}";
+    code = call(HTTP_POST, "/dwm/dash/values", beat, strlen(beat));
+    check(code == 200, "an empty update (heartbeat) is fine");
+    const char *old_rev = "{\"rev\":6,\"tiles\":{\"a\":{\"on\":true}}}";
+    code = call(HTTP_POST, "/dwm/dash/values", old_rev, strlen(old_rev));
+    check(code == 409 && !a->on, "values for another layout: 409, nothing changes");
+    code = call(HTTP_POST, "/dwm/dash/values", "[1,2]", 5);
+    check(code == 400, "nonsense values: 400");
+
+    const char *bad[] = {
+        "{\"rev\":8,\"cols\":4,\"rows\":3,\"tiles\":[{\"id\":\"a\",\"x\":3,\"y\":0,\"w\":2,\"h\":1}]}",
+        "{\"rev\":8,\"cols\":4,\"rows\":3,\"tiles\":[{\"id\":\"a\",\"x\":0,\"y\":0,\"w\":2,\"h\":2},"
+        "{\"id\":\"b\",\"x\":1,\"y\":1,\"w\":1,\"h\":1}]}",
+        "{\"rev\":8,\"cols\":4,\"rows\":3,\"tiles\":[{\"id\":\"a\",\"x\":0,\"y\":0,\"w\":1,\"h\":1},"
+        "{\"id\":\"a\",\"x\":1,\"y\":0,\"w\":1,\"h\":1}]}",
+        "{\"rev\":8,\"cols\":9,\"rows\":3,\"tiles\":[]}",
+        "{\"rev\":8,\"manager\":\"ftp://x\",\"cols\":4,\"rows\":3,\"tiles\":[]}",
+        "{\"cols\":4,\"rows\":3,\"tiles\":[]}",
+        "{\"rev\":8,\"cols\":4,\"rows\":3,\"tiles\":{}}",
+        "not json",
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        s_home_changes = 0;
+        code = call(HTTP_POST, "/dwm/dash", bad[i], strlen(bad[i]));
+        check(code == 400 && s_home_changes == 0 && d->rev == 7 && d->count == 4 &&
+                  file_size(DASH_FILE_REL) == (long)strlen(layout),
+              "bad layout %d refused, the old one stays (%d: %s)", (int)i, code, s_resp);
+    }
+
+    // Long text is cut on a character boundary, never inside a UTF-8 sequence
+    char longval[256];
+    strcpy(longval, "{\"rev\":7,\"tiles\":{\"a\":{\"title\":\"");
+    for (int i = 0; i < 60; i++) {
+        strcat(longval, "\xC3\xA9");  // é, 2 bytes
+    }
+    strcat(longval, "\"}}}");
+    code = call(HTTP_POST, "/dwm/dash/values", longval, strlen(longval));
+    size_t tl = strlen(a->title);
+    check(code == 200 && tl == sizeof(a->title) - 1 - 1 && tl % 2 == 0,
+          "a long title is cut on a character boundary (%u bytes)", (unsigned)tl);
+
+    // Restart: the card's copy draws at once, but is stale until resent
+    check(dash_restore(SDCARD_MOUNT "/" DASH_FILE_REL) && d->restored && d->rev == 7 && d->count == 4 &&
+              d->tiles[0].on,
+          "the saved layout comes back after a restart, marked stale");
+    code = call(HTTP_POST, "/dwm/dash/values", beat, strlen(beat));
+    check(code == 409, "a restored layout asks for everything (409)");
+    code = call(HTTP_GET, "/dwm/info", NULL, 0);
+    check(strstr(s_resp, "\"dash_rev\":-1") != NULL, "and says so in info");
+    code = call(HTTP_POST, "/dwm/dash", layout, strlen(layout));
+    check(code == 200 && !d->restored, "a fresh layout makes it live again");
+
+    const char *empty = "{\"rev\":9,\"cols\":4,\"rows\":3,\"tiles\":[]}";
+    code = call(HTTP_POST, "/dwm/dash", empty, strlen(empty));
+    check(code == 200 && d->loaded && d->count == 0, "an empty dashboard is a dashboard (Home hides)");
 
     free(tile);
     printf("%s\n", s_fail ? "FAILED" : "all ok");

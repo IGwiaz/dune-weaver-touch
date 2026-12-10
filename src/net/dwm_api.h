@@ -8,19 +8,23 @@
 //   POST   /dwm/file?path=<rel>          write a file (raw body), atomically
 //   DELETE /dwm/file?path=<rel>          delete a file
 //   POST   /dwm/reload                   re-read the card: Browse list and tiles
+//   POST   /dwm/dash                     the Home dashboard's layout (API 2)
+//   POST   /dwm/dash/values              changed tile values; 409 = send the layout
 //
 // Only two kinds of file can be written: patterns.json (must parse as a JSON
 // array) and previews/<name>.bin (must be exactly 45,000 bytes). Nothing else
-// on the card, and nothing outside /sdcard, is reachable.
+// on the card, and nothing outside /sdcard, is reachable. The dashboard
+// layout is kept on the card too (dash.json, written only by /dwm/dash) so a
+// restart can draw it straight away; app/dash.h describes both bodies.
 #pragma once
 
 #include "esp_err.h"
 #include "esp_http_server.h"
 
-#define DWM_API_VERSION 1
+#define DWM_API_VERSION 2   // 2: the Home dashboard
 
 // Number of URI handlers this module registers (for httpd max_uri_handlers).
-#define DWM_API_HANDLERS 5
+#define DWM_API_HANDLERS 7
 
 // Called by ota_init() once the panel's HTTP server is up.
 esp_err_t dwm_api_register(httpd_handle_t server);

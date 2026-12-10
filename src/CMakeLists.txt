@@ -12,6 +12,8 @@ idf_component_register(
         "net/fw_client.c"
         "net/ota.c"
         "net/dwm_api.c"
+        "net/dwm_client.c"
+        "app/dash.c"
         "app/jobs.c"
         "app/sd_catalog.c"
         "app/state.c"
@@ -27,6 +29,16 @@ idf_component_register(
         "ui/fonts/outfit_14.c"
         "ui/fonts/outfit_sb_17.c"
         "ui/fonts/outfit_sb_24.c"
+        # Fork: the Home dashboard's icons, weather, clock and readings, both
+        # scales (tools/gen_dash_fonts.sh); page_home.c picks one set.
+        "ui/fonts/dash_icons_28.c"
+        "ui/fonts/dash_weather_48.c"
+        "ui/fonts/dash_num_48.c"
+        "ui/fonts/dash_val_30.c"
+        "ui/fonts/dash_icons_36.c"
+        "ui/fonts/dash_weather_62.c"
+        "ui/fonts/dash_num_62.c"
+        "ui/fonts/dash_val_40.c"
         "ui/screen_sleep.c"
         "ui/theme.c"
         "ui/ui.c"
@@ -35,6 +47,7 @@ idf_component_register(
         "ui/pages/page_control.c"
         "ui/pages/page_light.c"
         "ui/pages/page_now_playing.c"
+        "ui/pages/page_home.c"
     INCLUDE_DIRS
         "."
     REQUIRES

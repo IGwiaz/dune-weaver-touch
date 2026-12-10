@@ -1,9 +1,12 @@
 #pragma once
 
+#include <stdbool.h>
+
 #include "lvgl.h"
 
 #include "../../net/fw_client.h"
 
+lv_obj_t *page_home_create(lv_obj_t *parent);  // fork: the Manager's dashboard
 lv_obj_t *page_browse_create(lv_obj_t *parent);
 lv_obj_t *page_playlists_create(lv_obj_t *parent);
 lv_obj_t *page_control_create(lv_obj_t *parent);
@@ -24,3 +27,9 @@ const fw_str_list_t *page_browse_pattern_list(void);
 // Fork (Dune Weaver Manager): re-read the card's manifest and rebuild the grid
 // after the app rewrote patterns.json or previews over WiFi. LVGL ctx only.
 void page_browse_reload(void);
+
+// Fork (Dune Weaver Manager): the dashboard model (app/dash.c) changed —
+// redraw what it marked dirty. Called by the /dwm/dash routes. LVGL ctx only.
+void page_home_changed(void);
+// A layout with at least one tile is held (decides whether Home shows).
+bool page_home_has_tiles(void);

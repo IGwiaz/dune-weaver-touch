@@ -10,14 +10,19 @@
 
 #include "esp_log.h"
 #include "esp_lvgl_port.h"
+#include "app/dash.h"
 #include "app/jobs.h"
 #include "app/state.h"
 #include "net/fw_client.h"
 #include "net/settings.h"
 #include "net/wifi.h"
 #include "render/thr_preview.h"
+#include "ui/pages/pages.h"
 #include "ui/theme.h"
 #include "ui/ui.h"
+
+#include <dirent.h>
+#include <string.h>
 
 static const char *TAG = "sim";
 
@@ -113,6 +118,105 @@ static int preview_selftest(const char *rel)
     return rc;
 }
 
+// Fork: the Home dashboard without a Manager or an HTTP server. Any
+// "dash-*.req" file in the shot dir is fed to the model in name order, as if
+// it had arrived on /dwm/dash (a layout: "tiles" is a list) or
+// /dwm/dash/values ("tiles" is an object), then deleted. The Manager repo's
+// sim/fake_panel.py --relay <dir> writes exactly these, so a real Manager can
+// drive the sim end to end.
+static int dash_req_cmp(const void *a, const void *b)
+{
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+static void maybe_dash(const char *dir)
+{
+    DIR *d = opendir(dir);
+    if (d == NULL) {
+        return;
+    }
+    char *names[32];
+    int n = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL && n < 32) {
+        size_t len = strlen(e->d_name);
+        if (strncmp(e->d_name, "dash-", 5) == 0 && len > 9 && strcmp(e->d_name + len - 4, ".req") == 0) {
+            names[n++] = strdup(e->d_name);
+        }
+    }
+    closedir(d);
+    qsort(names, (size_t)n, sizeof(names[0]), dash_req_cmp);
+    for (int i = 0; i < n; i++) {
+        char path[512];
+        snprintf(path, sizeof(path), "%s/%s", dir, names[i]);
+        free(names[i]);
+        FILE *f = fopen(path, "rb");
+        if (f == NULL) {
+            continue;
+        }
+        char *buf = malloc(256 * 1024);
+        size_t len = buf != NULL ? fread(buf, 1, 256 * 1024 - 1, f) : 0;
+        fclose(f);
+        unlink(path);
+        if (buf == NULL) {
+            continue;
+        }
+        buf[len] = '\0';
+        cJSON *root = cJSON_Parse(buf);
+        free(buf);
+        const cJSON *tiles = cJSON_GetObjectItemCaseSensitive(root, "tiles");
+        if (cJSON_IsArray(tiles)) {
+            char err[96] = "";
+            if (dash_apply_layout(root, err, sizeof(err)) == 0) {
+                page_home_changed();
+                ui_navigate_to(UI_TAB_HOME);
+                ESP_LOGI(TAG, "dash: layout rev %d, %d tiles", dash_model()->rev, dash_model()->count);
+            } else {
+                ESP_LOGW(TAG, "dash: layout refused: %s", err);
+            }
+        } else {
+            int rc = dash_apply_values(root);
+            if (rc == 200) {
+                page_home_changed();
+            }
+            ESP_LOGI(TAG, "dash: values -> %d", rc);
+        }
+        cJSON_Delete(root);
+    }
+}
+
+// Scripted touch: "<x> <y> <ms>" in <shot dir>/tap.req presses there for ms
+// (long enough and it is a long press), for checking taps headless.
+static int32_t s_tap_x, s_tap_y;
+static uint32_t s_tap_until;
+
+static void script_read(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    (void)indev;
+    data->point.x = s_tap_x;
+    data->point.y = s_tap_y;
+    data->state = (s_tap_until != 0 && (int32_t)(s_tap_until - lv_tick_get()) > 0) ? LV_INDEV_STATE_PRESSED
+                                                                                  : LV_INDEV_STATE_RELEASED;
+}
+
+static void maybe_tap(const char *dir)
+{
+    char path[512];
+    snprintf(path, sizeof(path), "%s/tap.req", dir);
+    FILE *f = fopen(path, "r");
+    if (f == NULL) {
+        return;
+    }
+    int x = 0, y = 0, ms = 0;
+    if (fscanf(f, "%d %d %d", &x, &y, &ms) == 3) {
+        s_tap_x = x;
+        s_tap_y = y;
+        s_tap_until = lv_tick_get() + (uint32_t)ms;
+    }
+    fclose(f);
+    unlink(path);
+}
+
 // Panel geometry, mirroring src/board/board.h (the sim does not compile
 // src/board/, so the two numbers are duplicated rather than included). Switch
 // with cmake -DDWT_BOARD=7.
@@ -159,7 +263,14 @@ int main(void)
         return rc;
     }
     ui_init();
+    lv_indev_t *script = lv_indev_create();
+    lv_indev_set_type(script, LV_INDEV_TYPE_POINTER);
+    lv_indev_set_read_cb(script, script_read);
     lvgl_port_unlock();
+    const char *req_dir = getenv("DWT_SIM_SHOT_DIR");
+    if (req_dir == NULL) {
+        req_dir = "sim";
+    }
 
     ESP_ERROR_CHECK(wifi_init());
     state_init();
@@ -169,6 +280,8 @@ int main(void)
 
     while (true) {
         lvgl_port_lock(0);
+        maybe_dash(req_dir);
+        maybe_tap(req_dir);
         uint32_t wait_ms = lv_timer_handler();
         maybe_snapshot();
         lvgl_port_unlock();

@@ -32,11 +32,13 @@ set(DEVICE_SRC
     ${REPO}/src/ui/theme.c
     ${REPO}/src/ui/ui.c
     ${PAGE_SRC}
+    ${REPO}/src/app/dash.c
     ${REPO}/src/app/jobs.c
     ${REPO}/src/app/sd_catalog.c
     ${REPO}/src/app/state.c
     ${REPO}/src/render/thr_preview.c
     ${REPO}/src/net/fw_client.c
+    ${REPO}/src/net/dwm_client.c
     ${REPO}/src/net/settings.c
 )
 

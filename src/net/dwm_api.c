@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "app/dash.h"
 #include "board/sdcard.h"
 #include "cJSON.h"
 #include "esp_heap_caps.h"
@@ -35,6 +36,7 @@ static const char *TAG = "dwm";
 #define REL_MAX 160
 #define PATH_LEN (REL_MAX + 32)        // "/sdcard/previews/" + a name of up to 120
 #define MANIFEST_REL "patterns.json"
+#define DASH_MAX (64 * 1024)          // a full 16-tile layout is ~6 KB
 #define PREVIEW_DIR SDCARD_MOUNT "/previews"
 
 #if defined(BOARD_CROWPANEL_ADV_5)
@@ -218,6 +220,11 @@ static esp_err_t info_get(httpd_req_t *req)
         cJSON_AddNumberToObject(o, "card_free", (double)free_b);
     }
     cJSON_AddNumberToObject(o, "heap_free", (double)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    // The dashboard this panel holds (-1: none, or a stale one it wants resent).
+    // Plain int reads without the LVGL lock: a torn view only costs a resend.
+    const dash_t *d = dash_model();
+    cJSON_AddNumberToObject(o, "dash_rev", d->loaded && !d->restored ? d->rev : -1);
+    cJSON_AddNumberToObject(o, "dash_tiles", d->loaded ? d->count : 0);
     return reply(req, "200 OK", o);
 }
 
@@ -361,6 +368,112 @@ static esp_err_t reload_post(httpd_req_t *req)
     return reply(req, "200 OK", o);
 }
 
+// Body of a dashboard POST, parsed. NULL after a reply has been sent.
+static cJSON *recv_json(httpd_req_t *req, char **raw)
+{
+    size_t len = req->content_len;
+    if (len < 2 || len > DASH_MAX) {
+        fail(req, "400 Bad Request", "body size out of range");
+        return NULL;
+    }
+    char *buf = heap_caps_malloc(len + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (buf == NULL) {
+        buf = malloc(len + 1);
+    }
+    if (buf == NULL) {
+        fail(req, "503 Service Unavailable", "out of memory");
+        return NULL;
+    }
+    if (!recv_all(req, (uint8_t *)buf, len)) {
+        free(buf);
+        fail(req, "408 Request Timeout", "upload cut short");
+        return NULL;
+    }
+    buf[len] = '\0';
+    cJSON *root = cJSON_ParseWithLength(buf, len);
+    if (root == NULL) {
+        free(buf);
+        fail(req, "400 Bad Request", "not JSON");
+        return NULL;
+    }
+    if (raw != NULL) {
+        *raw = buf;
+    } else {
+        free(buf);
+    }
+    return root;
+}
+
+// The whole dashboard: replace it, draw it, keep it on the card.
+static esp_err_t dash_post(httpd_req_t *req)
+{
+    char *raw = NULL;
+    cJSON *root = recv_json(req, &raw);
+    if (root == NULL) {
+        return ESP_OK;
+    }
+    char err[96] = "";
+    int rc = -1;
+    if (!lvgl_port_lock(2000)) {
+        snprintf(err, sizeof(err), "the screen is busy");
+        rc = -2;
+    } else {
+        rc = dash_apply_layout(root, err, sizeof(err));
+        if (rc == 0) {
+            page_home_changed();
+        }
+        lvgl_port_unlock();
+    }
+    cJSON_Delete(root);
+    if (rc != 0) {
+        free(raw);
+        return fail(req, rc == -2 ? "503 Service Unavailable" : "400 Bad Request", err);
+    }
+    // Best effort: without a card the dashboard still works, it just waits
+    // for the Manager after a restart instead of drawing the last one at once.
+    bool saved = card_ready() && write_atomic(SDCARD_MOUNT "/" DASH_FILE_REL, (const uint8_t *)raw,
+                                              strlen(raw));
+    free(raw);
+    const dash_t *d = dash_model();
+    ESP_LOGI(TAG, "dashboard rev %d: %d tiles%s", d->rev, d->count, saved ? "" : " (not saved: no card)");
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddNumberToObject(o, "rev", d->rev);
+    cJSON_AddBoolToObject(o, "saved", saved);
+    return reply(req, "200 OK", o);
+}
+
+// Some tiles changed (or nothing did: an empty update is the Manager's
+// heartbeat). 409 tells it to send the whole layout instead.
+static esp_err_t dash_values_post(httpd_req_t *req)
+{
+    cJSON *root = recv_json(req, NULL);
+    if (root == NULL) {
+        return ESP_OK;
+    }
+    if (!lvgl_port_lock(2000)) {
+        cJSON_Delete(root);
+        return fail(req, "503 Service Unavailable", "the screen is busy");
+    }
+    int rc = dash_apply_values(root);
+    if (rc == 200) {
+        page_home_changed();
+    }
+    int rev = dash_model()->rev;
+    lvgl_port_unlock();
+    cJSON_Delete(root);
+    if (rc == 409) {
+        return fail(req, "409 Conflict", "send the whole dashboard");
+    }
+    if (rc != 200) {
+        return fail(req, "400 Bad Request", "expected {rev, tiles: {id: values}}");
+    }
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddNumberToObject(o, "rev", rev);
+    return reply(req, "200 OK", o);
+}
+
 // ------------------------------------------------------------------ public
 
 esp_err_t dwm_api_register(httpd_handle_t server)
@@ -371,6 +484,8 @@ esp_err_t dwm_api_register(httpd_handle_t server)
         {.uri = "/dwm/file", .method = HTTP_POST, .handler = file_post},
         {.uri = "/dwm/file", .method = HTTP_DELETE, .handler = file_delete},
         {.uri = "/dwm/reload", .method = HTTP_POST, .handler = reload_post},
+        {.uri = "/dwm/dash", .method = HTTP_POST, .handler = dash_post},
+        {.uri = "/dwm/dash/values", .method = HTTP_POST, .handler = dash_values_post},
     };
     for (int i = 0; i < DWM_API_HANDLERS; i++) {
         esp_err_t err = httpd_register_uri_handler(server, &routes[i]);

@@ -12,7 +12,7 @@
 #include "screen_sleep.h"
 #include "theme.h"
 
-#define TAB_COUNT 5
+#define TAB_COUNT 6
 
 typedef struct {
     const char *icon;
@@ -22,6 +22,7 @@ typedef struct {
 
 // Material Icons Round, matching the reference nav bar glyph-for-glyph.
 static const tab_def_t TABS[TAB_COUNT] = {
+    {TH_ICON_HOME, "Home", page_home_create},  // fork: the Manager's dashboard
     {TH_ICON_SEARCH, "Browse", page_browse_create},
     {TH_ICON_QUEUE_MUSIC, "Playlists", page_playlists_create},
     {TH_ICON_TUNE, "Control", page_control_create},
@@ -265,6 +266,24 @@ void ui_set_tab_badge(int tab, bool on)
     }
 }
 
+void ui_set_tab_visible(int tab, bool visible)
+{
+    if (tab < 0 || tab >= TAB_COUNT || s_tab_btns[tab] == NULL) {
+        return;
+    }
+    if (visible == !lv_obj_has_flag(s_tab_btns[tab], LV_OBJ_FLAG_HIDDEN)) {
+        return;
+    }
+    if (visible) {
+        lv_obj_remove_flag(s_tab_btns[tab], LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(s_tab_btns[tab], LV_OBJ_FLAG_HIDDEN);
+        if (s_active_tab == tab) {
+            select_tab(UI_TAB_BROWSE);
+        }
+    }
+}
+
 void ui_init(void)
 {
     lv_obj_t *scr = lv_screen_active();
@@ -292,7 +311,9 @@ void ui_init(void)
         s_pages[i] = TABS[i].create(content);
         s_tab_btns[i] = make_tab_button(nav, i);
     }
-    select_tab(0);
+    // Fork: Home opens the panel when there is a dashboard, else it is hidden
+    ui_set_tab_visible(UI_TAB_HOME, page_home_has_tiles());
+    select_tab(page_home_has_tiles() ? UI_TAB_HOME : UI_TAB_BROWSE);
 
 #ifdef UI_DEBUG_FLAT_FIELD
     flat_field_create();  // no screen sleep: the field has to outlast a long stare

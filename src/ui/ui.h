@@ -8,8 +8,9 @@
 // LVGL port lock held.
 void ui_init(void);
 
-// Tab indices (order matches the reference app's bottom nav).
-enum { UI_TAB_BROWSE = 0, UI_TAB_PLAYLISTS, UI_TAB_CONTROL, UI_TAB_LIGHT, UI_TAB_NOW_PLAYING };
+// Tab indices (order matches the reference app's bottom nav). Fork: Home, the
+// Dune Weaver Manager dashboard, comes first and only shows once it has tiles.
+enum { UI_TAB_HOME = 0, UI_TAB_BROWSE, UI_TAB_PLAYLISTS, UI_TAB_CONTROL, UI_TAB_LIGHT, UI_TAB_NOW_PLAYING };
 
 // Switch tab programmatically (e.g. jump to Now Playing after starting a
 // pattern). LVGL lock must be held.
@@ -22,6 +23,10 @@ void ui_set_connection(bool connected, const char *name);
 // Show/hide a small dot on a tab's icon — currently only Control, when a
 // firmware update is waiting. LVGL lock must be held.
 void ui_set_tab_badge(int tab, bool on);
+
+// Fork: show or hide a tab's button (Home, until the Manager sends a
+// dashboard). Hiding the open tab moves to Browse. LVGL lock must be held.
+void ui_set_tab_visible(int tab, bool visible);
 
 // Themed modal error popup (single OK button). LVGL lock must be held.
 // Message should already be the friendly text (fw_friendly_error + prefix).
