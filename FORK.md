@@ -17,9 +17,14 @@ with two additions for Dune Weaver Manager (a self-hosted Docker app):
   lights also get a colour wheel, eight colour presets and warm, neutral and
   cool whites (since v0.1.7.3), and a light that is on shows its colour.
 
+- **Upside down** (since v0.1.7.3). Control > This screen > Upside down (or
+  the Manager's Devices page) turns the picture and touch 180 degrees, for a
+  panel mounted with its cable at the top. It applies at once and is kept.
+
 Everything else is upstream, unchanged. Versions follow upstream with a fourth
 number: `v0.1.7.1` is upstream `v0.1.7` plus the card API, `v0.1.7.2` adds
-Home and `v0.1.7.3` its colour picker, all on the same upstream release.
+Home and `v0.1.7.3` its colour picker and upside-down mode, all on the same
+upstream release.
 
 ## The API
 
@@ -35,6 +40,7 @@ On the panel's existing web server (port 80, next to `/updatefw`):
 | `POST /dwm/reload` | Clear the tile cache and reload Browse |
 | `POST /dwm/dash` | The whole Home dashboard (API 2): grid, tiles, what each shows, and the Manager's address |
 | `POST /dwm/dash/values` | Only the tiles that changed; `409` asks for the whole dashboard instead |
+| `POST /dwm/screen` | `{"flip": true}` or `false`: upside-down mode (API 3); `/dwm/info` reports `"flip"` |
 
 Writes go to a `.tmp` file and are renamed into place, so Browse never reads a
 half-written file. Nothing but the manifest and the tiles can be written (and
@@ -56,6 +62,11 @@ Kept deliberately small, so upstream releases merge cleanly:
 - `src/net/dwm_api.c`, `src/net/dwm_api.h`: the API (new files).
 - `src/app/dash.c`, `src/app/dash.h`, `src/ui/pages/page_home.c`,
   `src/net/dwm_client.c`, `src/net/dwm_client.h`: Home (new files).
+- `src/board/display_flip.c`, `display_flip.h`: upside-down mode (new files):
+  each whole frame is reversed in place just before it goes to the panel,
+  and touch is turned to match. `display.c` hooks it in and turns touch,
+  `main.c` applies the saved setting before the first frame, `settings.c`/`.h`
+  keep it (`flip_180`), and `page_control.c` has its switch.
 - `src/ui/fonts/dash_*.c`, `tools/gen_dash_fonts.sh`: Home's icon, weather,
   clock and reading fonts (new files; the app's own fonts are untouched).
 - `src/ui/ui.c`, `ui.h`: Home is the first tab (`UI_TAB_HOME`, so the other
@@ -71,7 +82,10 @@ Kept deliberately small, so upstream releases merge cleanly:
   entry points.
 - `src/CMakeLists.txt`, `sim/CMakeLists.txt`: build the new files.
 - `sim/main_sim.c`: feeds Home from `dash-*.req` files and takes scripted
-  taps (`tap.req`), so the desktop sim can be driven by a real Manager.
+  taps (`tap.req`), so the desktop sim can be driven by a real Manager;
+  `fb.req` dumps the next frame as sent to the panel (`fb.raw`), and
+  `DWT_SIM_FLIP=1` starts upside down. `sim/lv_conf.h` renders FULL frames,
+  as the panel does.
 - `.github/workflows/sync-upstream.yml` (new): keeps the fork current.
 - `tests/host/` (new): a host test for the API.
 - `version.txt`: upstream's version plus `.N`.

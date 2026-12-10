@@ -5,6 +5,7 @@ idf_component_register(
         "board/board_crowpanel5.c"
         "board/board_crowpanel7.c"
         "board/display.c"
+        "board/display_flip.c"
         "board/sdcard.c"
         "net/settings.c"
         "net/wifi.c"

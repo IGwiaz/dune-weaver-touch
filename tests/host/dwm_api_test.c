@@ -16,6 +16,8 @@
 #include "esp_http_server.h"
 #include "esp_vfs_fat.h"
 #include "app/dash.h"
+#include "board/display_flip.h"
+#include "net/settings.h"
 #include "net/dwm_api.h"
 
 // ------------------------------------------------------------ fake server
@@ -106,6 +108,12 @@ bool lvgl_port_lock(uint32_t t) { (void)t; return true; }
 void lvgl_port_unlock(void) {}
 void page_browse_reload(void) { s_reloads++; }
 static int s_home_changes;
+static bool s_flip, s_flip_saved;
+static app_settings_t s_settings;
+app_settings_t *settings_get(void) { return &s_settings; }
+esp_err_t settings_save(void) { s_flip_saved = s_settings.flip_180; return ESP_OK; }
+void display_flip_set(bool on) { s_flip = on; }
+bool display_flip_get(void) { return s_flip; }
 void page_home_changed(void)
 {
     bool all;
@@ -183,7 +191,7 @@ int main(void)
     check(reg == ESP_OK && s_nroutes == DWM_API_HANDLERS, "registers %d routes", s_nroutes);
 
     int code = call(HTTP_GET, "/dwm/info", NULL, 0);
-    check(code == 200 && strstr(s_resp, "\"api\":2") && strstr(s_resp, "\"fw\":\"0.1.7.1\"") &&
+    check(code == 200 && strstr(s_resp, "\"api\":3") && strstr(s_resp, "\"fw\":\"0.1.7.1\"") &&
               strstr(s_resp, "\"manifest\":false"),
           "info on an empty card: %s", s_resp);
 
@@ -258,8 +266,8 @@ int main(void)
 
     // ---------------------------------------------------- dashboard (API 2)
     code = call(HTTP_GET, "/dwm/info", NULL, 0);
-    check(code == 200 && strstr(s_resp, "\"api\":2") && strstr(s_resp, "\"dash_rev\":-1"),
-          "info: API 2, no dashboard yet");
+    check(code == 200 && strstr(s_resp, "\"dash_rev\":-1"),
+          "info: no dashboard yet");
 
     const char *layout =
         "{\"v\":1,\"rev\":7,\"manager\":\"http://10.0.0.5:1111/\",\"cols\":4,\"rows\":3,\"tiles\":["
@@ -368,6 +376,19 @@ int main(void)
     const char *empty = "{\"rev\":9,\"cols\":4,\"rows\":3,\"tiles\":[]}";
     code = call(HTTP_POST, "/dwm/dash", empty, strlen(empty));
     check(code == 200 && d->loaded && d->count == 0, "an empty dashboard is a dashboard (Home hides)");
+
+    // ---------------------------------------------------- upside down (API 3)
+    code = call(HTTP_GET, "/dwm/info", NULL, 0);
+    check(strstr(s_resp, "\"api\":3") && strstr(s_resp, "\"flip\":false"), "info: API 3, the right way up");
+    code = call(HTTP_POST, "/dwm/screen", "{\"flip\":true}", 13);
+    check(code == 200 && s_flip && s_settings.flip_180 && s_flip_saved && strstr(s_resp, "\"flip\":true"),
+          "flip: applied, kept in settings and saved (%d: %s)", code, s_resp);
+    code = call(HTTP_GET, "/dwm/info", NULL, 0);
+    check(strstr(s_resp, "\"flip\":true") != NULL, "info says it is upside down");
+    code = call(HTTP_POST, "/dwm/screen", "{\"flip\":1}", 10);
+    check(code == 400 && s_flip, "flip must be true or false (%d)", code);
+    code = call(HTTP_POST, "/dwm/screen", "{\"flip\":false}", 14);
+    check(code == 200 && !s_flip && !s_flip_saved, "and back");
 
     free(tile);
     printf("%s\n", s_fail ? "FAILED" : "all ok");

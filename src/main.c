@@ -2,6 +2,7 @@
 #include "app/state.h"
 #include "board/board.h"
 #include "board/display.h"
+#include "board/display_flip.h"
 #include "board/sdcard.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -69,6 +70,7 @@ void app_main(void)
     lvgl_port_lock(0);
     theme_init();
     theme_set_dark(settings_get()->dark_mode);
+    display_flip_set(settings_get()->flip_180);  // fork: before the first frame
     ui_init();
     lvgl_port_unlock();
 

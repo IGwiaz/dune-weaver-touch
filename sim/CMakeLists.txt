@@ -33,6 +33,7 @@ set(DEVICE_SRC
     ${REPO}/src/ui/ui.c
     ${PAGE_SRC}
     ${REPO}/src/app/dash.c
+    ${REPO}/src/board/display_flip.c
     ${REPO}/src/app/jobs.c
     ${REPO}/src/app/sd_catalog.c
     ${REPO}/src/app/state.c

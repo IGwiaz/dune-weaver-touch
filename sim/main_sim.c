@@ -12,6 +12,7 @@
 #include "esp_lvgl_port.h"
 #include "app/dash.h"
 #include "app/jobs.h"
+#include "board/display_flip.h"
 #include "app/state.h"
 #include "net/fw_client.h"
 #include "net/settings.h"
@@ -193,8 +194,11 @@ static uint32_t s_tap_until;
 static void script_read(lv_indev_t *indev, lv_indev_data_t *data)
 {
     (void)indev;
-    data->point.x = s_tap_x;
-    data->point.y = s_tap_y;
+    int32_t x = s_tap_x, y = s_tap_y;  // raw panel coordinates, as the GT911 gives them
+    lv_display_t *d = lv_display_get_default();
+    display_flip_point(&x, &y, lv_display_get_horizontal_resolution(d), lv_display_get_vertical_resolution(d));
+    data->point.x = x;
+    data->point.y = y;
     data->state = (s_tap_until != 0 && (int32_t)(s_tap_until - lv_tick_get()) > 0) ? LV_INDEV_STATE_PRESSED
                                                                                   : LV_INDEV_STATE_RELEASED;
 }
@@ -215,6 +219,44 @@ static void maybe_tap(const char *dir)
     }
     fclose(f);
     unlink(path);
+}
+
+// "fb.req" in the shot dir: write the next frame exactly as it goes to the
+// panel (after upside-down mode has turned it) to fb.raw, unlike shot.req's
+// snapshots, which LVGL renders separately. RGB565, header w, h, stride.
+static bool s_fb_want;
+
+static void fb_dump(lv_event_t *e)
+{
+    if (!s_fb_want) {
+        return;
+    }
+    s_fb_want = false;
+    lv_display_t *d = lv_event_get_user_data(e);
+    lv_draw_buf_t *buf = lv_display_get_buf_active(d);
+    const char *dir = getenv("DWT_SIM_SHOT_DIR");
+    char path[512];
+    snprintf(path, sizeof(path), "%s/fb.raw", dir != NULL ? dir : "sim");
+    FILE *f = fopen(path, "wb");
+    if (f != NULL && buf != NULL) {
+        uint32_t hdr[3] = {buf->header.w, buf->header.h, buf->header.stride};
+        fwrite(hdr, sizeof(hdr), 1, f);
+        fwrite(buf->data, 1, (size_t)buf->header.stride * buf->header.h, f);
+    }
+    if (f != NULL) {
+        fclose(f);
+    }
+}
+
+static void maybe_fb(const char *dir, lv_display_t *disp)
+{
+    char path[512];
+    snprintf(path, sizeof(path), "%s/fb.req", dir);
+    if (access(path, F_OK) == 0) {
+        unlink(path);
+        s_fb_want = true;
+        lv_obj_invalidate(lv_display_get_screen_active(disp));  // so a frame comes
+    }
 }
 
 // Panel geometry, mirroring src/board/board.h (the sim does not compile
@@ -256,6 +298,9 @@ int main(void)
     lvgl_port_lock(0);
     theme_init();
     theme_set_dark(settings_get()->dark_mode);
+    display_flip_attach(disp);  // fork: as display.c does on the panel
+    lv_display_add_event_cb(disp, fb_dump, LV_EVENT_FLUSH_FINISH, disp);
+    display_flip_set(settings_get()->flip_180 || getenv("DWT_SIM_FLIP") != NULL);
     const char *selftest = getenv("DWT_SIM_PREVIEW_SELFTEST");
     if (selftest != NULL) {
         int rc = preview_selftest(selftest);  // needs the theme, not the UI
@@ -281,6 +326,7 @@ int main(void)
     while (true) {
         lvgl_port_lock(0);
         maybe_dash(req_dir);
+        maybe_fb(req_dir, disp);
         maybe_tap(req_dir);
         uint32_t wait_ms = lv_timer_handler();
         maybe_snapshot();

@@ -25,6 +25,9 @@
 
 /* SDL window backend (sim only; the device uses the RGB panel driver). */
 #define LV_USE_SDL 1
+/* FULL, like the panel (display.c full_refresh): every frame is the whole
+ * screen, which is also what upside-down mode (board/display_flip.c) needs. */
+#define LV_SDL_RENDER_MODE LV_DISPLAY_RENDER_MODE_FULL
 
 /* Self-screenshot for automated visual checks (sim/shot.py). */
 #define LV_USE_SNAPSHOT 1

@@ -17,6 +17,7 @@
 #include <unistd.h>
 
 #include "app/dash.h"
+#include "board/display_flip.h"
 #include "board/sdcard.h"
 #include "cJSON.h"
 #include "esp_heap_caps.h"
@@ -24,6 +25,7 @@
 #include "esp_lvgl_port.h"
 #include "esp_vfs_fat.h"
 #include "net/ota.h"
+#include "net/settings.h"
 #include "render/thr_preview.h"
 #include "sdkconfig.h"
 #include "ui/pages/pages.h"
@@ -225,6 +227,7 @@ static esp_err_t info_get(httpd_req_t *req)
     const dash_t *d = dash_model();
     cJSON_AddNumberToObject(o, "dash_rev", d->loaded && !d->restored ? d->rev : -1);
     cJSON_AddNumberToObject(o, "dash_tiles", d->loaded ? d->count : 0);
+    cJSON_AddBoolToObject(o, "flip", display_flip_get());
     return reply(req, "200 OK", o);
 }
 
@@ -474,6 +477,36 @@ static esp_err_t dash_values_post(httpd_req_t *req)
     return reply(req, "200 OK", o);
 }
 
+// Upside-down mode, from the Manager's Devices page: {"flip": true|false}.
+// Applied at once and kept, exactly as the switch on Control does it.
+static esp_err_t screen_post(httpd_req_t *req)
+{
+    cJSON *root = recv_json(req, NULL);
+    if (root == NULL) {
+        return ESP_OK;
+    }
+    const cJSON *f = cJSON_GetObjectItemCaseSensitive(root, "flip");
+    bool valid = cJSON_IsBool(f), on = cJSON_IsTrue(f);
+    cJSON_Delete(root);
+    if (!valid) {
+        return fail(req, "400 Bad Request", "expected {\"flip\": true or false}");
+    }
+    if (!lvgl_port_lock(2000)) {
+        return fail(req, "503 Service Unavailable", "the screen is busy");
+    }
+    settings_get()->flip_180 = on;
+    display_flip_set(on);
+    bool now = display_flip_get();
+    lvgl_port_unlock();
+    esp_err_t err = settings_save();  // NVS: fine off the LVGL task (CLAUDE.md, XIP from PSRAM)
+    ESP_LOGI(TAG, "upside down: %s%s", now ? "on" : "off", err == ESP_OK ? "" : " (not saved)");
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddBoolToObject(o, "flip", now);
+    cJSON_AddBoolToObject(o, "saved", err == ESP_OK);
+    return reply(req, "200 OK", o);
+}
+
 // ------------------------------------------------------------------ public
 
 esp_err_t dwm_api_register(httpd_handle_t server)
@@ -486,6 +519,7 @@ esp_err_t dwm_api_register(httpd_handle_t server)
         {.uri = "/dwm/reload", .method = HTTP_POST, .handler = reload_post},
         {.uri = "/dwm/dash", .method = HTTP_POST, .handler = dash_post},
         {.uri = "/dwm/dash/values", .method = HTTP_POST, .handler = dash_values_post},
+        {.uri = "/dwm/screen", .method = HTTP_POST, .handler = screen_post},
     };
     for (int i = 0; i < DWM_API_HANDLERS; i++) {
         esp_err_t err = httpd_register_uri_handler(server, &routes[i]);

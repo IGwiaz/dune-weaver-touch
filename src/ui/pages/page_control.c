@@ -17,6 +17,7 @@
 
 #include "../../app/jobs.h"
 #include "../../app/state.h"
+#include "../../board/display_flip.h"
 #include "../../net/discovery.h"
 #include "../../net/fw_client.h"
 #include "../../net/ota.h"
@@ -1333,6 +1334,32 @@ static void dark_mode_toggled(lv_event_t *e)
     }
 }
 
+// Fork: upside-down mode. Applies at once (nothing to restart: the next
+// frame is drawn turned); the switch follows changes made from the Manager.
+static lv_obj_t *s_flip_sw;
+
+static void flip_toggled(lv_event_t *e)
+{
+    lv_obj_t *sw = lv_event_get_target_obj(e);
+    bool on = lv_obj_has_state(sw, LV_STATE_CHECKED);
+    settings_get()->flip_180 = on;
+    display_flip_set(on);
+    if (jobs_submit(settings_save_job, NULL) != ESP_OK) {
+        ESP_LOGW(TAG, "settings save deferred: job queue full");
+    }
+}
+
+static void flip_changed(bool on)  // LVGL lock held (display_flip_set's contract)
+{
+    if (s_flip_sw != NULL && on != lv_obj_has_state(s_flip_sw, LV_STATE_CHECKED)) {
+        if (on) {
+            lv_obj_add_state(s_flip_sw, LV_STATE_CHECKED);
+        } else {
+            lv_obj_remove_state(s_flip_sw, LV_STATE_CHECKED);
+        }
+    }
+}
+
 // ChoiceChip recipe: TH_TOUCH_TARGET pill; selected = accent_soft fill +
 // accent border + accent text, else transparent + border + text2.
 static lv_obj_t *make_choice_chip(lv_obj_t *parent, const char *text, int idx)
@@ -1405,6 +1432,17 @@ static void build_screen_card(lv_obj_t *column)
 
     lv_obj_t *sw = make_dw_switch(dark_row, settings_get()->dark_mode);
     lv_obj_add_event_cb(sw, dark_mode_toggled, LV_EVENT_VALUE_CHANGED, NULL);
+
+    // Fork: upside-down mode
+    lv_obj_t *flip_row = make_hrow(card);
+    lv_obj_t *flip_label = lv_label_create(flip_row);
+    lv_label_set_text(flip_label, "Upside down");
+    lv_obj_set_flex_grow(flip_label, 1);
+    lv_obj_set_style_text_font(flip_label, TH_FONT_BODY, 0);
+    lv_obj_set_style_text_color(flip_label, th.text, 0);
+    s_flip_sw = make_dw_switch(flip_row, display_flip_get());
+    lv_obj_add_event_cb(s_flip_sw, flip_toggled, LV_EVENT_VALUE_CHANGED, NULL);
+    display_flip_on_change(flip_changed);
 }
 
 // ---------------------------------------------------------------------------

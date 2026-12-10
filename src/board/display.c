@@ -1,6 +1,7 @@
 #include "display.h"
 
 #include "board.h"
+#include "display_flip.h"
 #include "esp_check.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_rgb.h"
@@ -63,6 +64,13 @@ static void touch_poll_task(void *arg)
         uint16_t y = 0;
         uint8_t cnt = 0;
         bool pressed = esp_lcd_touch_get_coordinates(s_tp, &x, &y, NULL, &cnt, 1) && cnt > 0;
+        if (pressed) {
+            // Fork: upside-down mode turns touch with the picture
+            int32_t fx = x, fy = y;
+            display_flip_point(&fx, &fy, BOARD_LCD_H_RES, BOARD_LCD_V_RES);
+            x = (uint16_t)fx;
+            y = (uint16_t)fy;
+        }
         touch_sample_t s = {
             .x = pressed ? (int16_t)x : last.x,
             .y = pressed ? (int16_t)y : last.y,
@@ -209,6 +217,7 @@ esp_err_t display_init(void)
     s_touch_queue = xQueueCreate(TOUCH_QUEUE_LEN, sizeof(touch_sample_t));
     ESP_RETURN_ON_FALSE(s_touch_queue != NULL, ESP_ERR_NO_MEM, TAG, "touch queue");
     lvgl_port_lock(0);
+    display_flip_attach(s_disp);  // fork: upside-down mode (full_refresh is what makes it cheap)
     lv_indev_t *indev = lv_indev_create();
     if (indev != NULL) {
         lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);

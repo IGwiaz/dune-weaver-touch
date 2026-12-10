@@ -10,6 +10,7 @@
 //   POST   /dwm/reload                   re-read the card: Browse list and tiles
 //   POST   /dwm/dash                     the Home dashboard's layout (API 2)
 //   POST   /dwm/dash/values              changed tile values; 409 = send the layout
+//   POST   /dwm/screen                   {"flip": true|false}: upside-down mode (API 3)
 //
 // Only two kinds of file can be written: patterns.json (must parse as a JSON
 // array) and previews/<name>.bin (must be exactly 45,000 bytes). Nothing else
@@ -21,10 +22,10 @@
 #include "esp_err.h"
 #include "esp_http_server.h"
 
-#define DWM_API_VERSION 2   // 2: the Home dashboard
+#define DWM_API_VERSION 3   // 2: the Home dashboard; 3: upside-down mode
 
 // Number of URI handlers this module registers (for httpd max_uri_handlers).
-#define DWM_API_HANDLERS 7
+#define DWM_API_HANDLERS 8
 
 // Called by ota_init() once the panel's HTTP server is up.
 esp_err_t dwm_api_register(httpd_handle_t server);

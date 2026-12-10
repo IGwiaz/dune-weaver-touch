@@ -30,6 +30,7 @@ static SemaphoreHandle_t s_lock;
 #define KEY_PL_MODE "pl_mode"
 #define KEY_PL_CLEAR "pl_clear"
 #define KEY_DARK_MODE "dark_mode"
+#define KEY_FLIP_180 "flip_180"  // fork
 
 static app_settings_t s_settings;
 
@@ -133,6 +134,7 @@ esp_err_t settings_init(void)
     load_str(h, KEY_PL_MODE, s_settings.playlist_run_mode, sizeof(s_settings.playlist_run_mode));
     load_str(h, KEY_PL_CLEAR, s_settings.playlist_clear, sizeof(s_settings.playlist_clear));
     load_bool(h, KEY_DARK_MODE, &s_settings.dark_mode);
+    load_bool(h, KEY_FLIP_180, &s_settings.flip_180);
     nvs_close(h);
 
     ESP_LOGI(TAG, "loaded (table_url=%s, ssid=%s)",
@@ -165,6 +167,7 @@ esp_err_t settings_save(void)
     if ((e = nvs_set_str(h, KEY_PL_MODE, s_settings.playlist_run_mode)) != ESP_OK && err == ESP_OK) err = e;
     if ((e = nvs_set_str(h, KEY_PL_CLEAR, s_settings.playlist_clear)) != ESP_OK && err == ESP_OK) err = e;
     if ((e = nvs_set_u8(h, KEY_DARK_MODE, s_settings.dark_mode ? 1 : 0)) != ESP_OK && err == ESP_OK) err = e;
+    if ((e = nvs_set_u8(h, KEY_FLIP_180, s_settings.flip_180 ? 1 : 0)) != ESP_OK && err == ESP_OK) err = e;
 
     settings_unlock();
 
