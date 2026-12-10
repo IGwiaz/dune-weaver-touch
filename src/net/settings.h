@@ -18,6 +18,7 @@ typedef struct {
     char playlist_clear[20];   // UI name (adaptive/clear_center/clear_perimeter/none)
     bool dark_mode;            // default: 5B false (flicker), 7 true — settings.c
     bool flip_180;             // fork: screen turned upside down (board/display_flip.h); default false
+    uint32_t home_after_s;     // fork: back to the Home tab after this long untouched; 0 = never; default 120
 } app_settings_t;
 
 // nvs_flash_init + load (missing keys get defaults).

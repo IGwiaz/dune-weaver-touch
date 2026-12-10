@@ -14,6 +14,7 @@ idf_component_register(
         "net/ota.c"
         "net/dwm_api.c"
         "net/dwm_client.c"
+        "app/alert_msg.c"
         "app/dash.c"
         "app/jobs.c"
         "app/sd_catalog.c"

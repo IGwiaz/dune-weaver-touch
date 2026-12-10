@@ -121,8 +121,9 @@ static int preview_selftest(const char *rel)
 
 // Fork: the Home dashboard without a Manager or an HTTP server. Any
 // "dash-*.req" file in the shot dir is fed to the model in name order, as if
-// it had arrived on /dwm/dash (a layout: "tiles" is a list) or
-// /dwm/dash/values ("tiles" is an object), then deleted. The Manager repo's
+// it had arrived on /dwm/dash (a layout: "tiles" is a list),
+// /dwm/dash/values ("tiles" is an object) or /dwm/alert (no "tiles"), then
+// deleted. The Manager repo's
 // sim/fake_panel.py --relay <dir> writes exactly these, so a real Manager can
 // drive the sim end to end.
 static int dash_req_cmp(const void *a, const void *b)
@@ -166,7 +167,21 @@ static void maybe_dash(const char *dir)
         cJSON *root = cJSON_Parse(buf);
         free(buf);
         const cJSON *tiles = cJSON_GetObjectItemCaseSensitive(root, "tiles");
-        if (cJSON_IsArray(tiles)) {
+        if (tiles == NULL && root != NULL) {
+            // an alert body (/dwm/alert), or {"clear": true}
+            alert_t a;
+            char err[96] = "";
+            if (alert_parse(root, &a, err, sizeof(err)) == 0) {
+                if (a.id[0] != '\0') {
+                    page_home_alert_show(&a);
+                } else {
+                    page_home_alert_clear();
+                }
+                ESP_LOGI(TAG, "dash: alert %s", a.id[0] ? a.id : "(clear)");
+            } else {
+                ESP_LOGW(TAG, "dash: alert refused: %s", err);
+            }
+        } else if (cJSON_IsArray(tiles)) {
             char err[96] = "";
             if (dash_apply_layout(root, err, sizeof(err)) == 0) {
                 page_home_changed();

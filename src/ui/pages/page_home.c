@@ -24,9 +24,11 @@
 #include "esp_log.h"
 #include "esp_lvgl_port.h"
 
+#include "../../app/alert_msg.h"
 #include "../../app/dash.h"
 #include "../../app/jobs.h"
 #include "../../net/dwm_client.h"
+#include "../screen_sleep.h"
 #include "../theme.h"
 #include "../ui.h"
 #include "pages.h"
@@ -961,9 +963,8 @@ static void call_job(void *arg)
     free(c);
 }
 
-static bool submit_call(const char *route, cJSON *body, const char *tile, bool hello)
+static bool submit_call(const char *base, const char *route, cJSON *body, const char *tile, bool hello)
 {
-    const dash_t *m = dash_model();
     call_t *c = calloc(1, sizeof(*c));
     char *json = cJSON_PrintUnformatted(body);
     cJSON_Delete(body);
@@ -972,7 +973,7 @@ static bool submit_call(const char *route, cJSON *body, const char *tile, bool h
         free(json);
         return false;
     }
-    snprintf(c->url, sizeof(c->url), "%s%s", m->manager, route);
+    snprintf(c->url, sizeof(c->url), "%s%s", base, route);
     c->body = json;
     c->hello = hello;
     strlcpy(c->tile, tile != NULL ? tile : "", sizeof(c->tile));
@@ -1005,7 +1006,7 @@ static void post_action(int i, const char *action, cJSON *value)
     if (value != NULL) {
         cJSON_AddItemToObject(b, "value", value);
     }
-    if (!submit_call("/api/dash/tap", b, t->id, false)) {
+    if (!submit_call(m->manager, "/api/dash/tap", b, t->id, false)) {
         s_flip_mask &= ~(1u << i);
         draw_tile(i);
         ui_show_error("The panel is busy right now. Try that again in a moment.");
@@ -1039,11 +1040,124 @@ static void tick(lv_timer_t *timer)
         (int32_t)(now - s_next_hello) >= 0) {
         cJSON *b = cJSON_CreateObject();
         cJSON_AddNumberToObject(b, "rev", m->rev);
-        s_hello_busy = submit_call("/api/dash/hello", b, NULL, true);
+        s_hello_busy = submit_call(m->manager, "/api/dash/hello", b, NULL, true);
         if (!s_hello_busy) {
             s_next_hello = now + s_hello_wait;
         }
     }
+}
+
+// ------------------------------------------------------------------ alerts
+// One alert at a time, on top of everything, from the Manager (POST
+// /dwm/alert; it owns the queue and sends the next when this one goes). It
+// wakes the screen. Buttons and Dismiss post to {manager}/api/alert/tap and
+// close it at once; the Manager decides what comes next.
+
+static lv_obj_t *s_alert_scrim;
+static alert_t s_alert;
+
+static void alert_hide(void)
+{
+    if (s_alert_scrim != NULL) {
+        lv_obj_delete(s_alert_scrim);
+        s_alert_scrim = NULL;
+    }
+}
+
+static void alert_button_clicked(lv_event_t *e)
+{
+    int k = (int)(intptr_t)lv_event_get_user_data(e);  // -1: Dismiss
+    const char *base = s_alert.manager[0] != '\0' ? s_alert.manager : dash_model()->manager;
+    cJSON *b = cJSON_CreateObject();
+    cJSON_AddStringToObject(b, "id", s_alert.id);
+    if (k < 0) {
+        cJSON_AddBoolToObject(b, "dismiss", true);
+    } else {
+        cJSON_AddNumberToObject(b, "button", k);
+    }
+    alert_hide();
+    s_alert.id[0] = '\0';
+    if (base[0] == '\0') {
+        cJSON_Delete(b);
+        ui_show_error("This alert doesn't say where Dune Weaver Manager is, so the tap went nowhere.");
+        return;
+    }
+    if (!submit_call(base, "/api/alert/tap", b, NULL, false)) {
+        ui_show_error("The panel is busy right now. Try that again in a moment.");
+    }
+}
+
+void page_home_alert_show(const alert_t *a)
+{
+    alert_hide();
+    s_alert = *a;
+    screen_sleep_wake();
+
+    lv_color_t tone = a->level == ALERT_CRITICAL ? th.danger : th.accent;
+    lv_obj_t *scrim = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(scrim);
+    lv_obj_remove_flag(scrim, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(scrim, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_bg_color(scrim, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(scrim, LV_OPA_60, 0);
+    lv_obj_add_flag(scrim, LV_OBJ_FLAG_CLICKABLE);  // swallows taps; only the buttons close it
+    s_alert_scrim = scrim;
+
+    lv_obj_t *card = box(scrim);
+    lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(card, TH_S(560), LV_SIZE_CONTENT);
+    lv_obj_center(card);
+    lv_obj_set_style_bg_color(card, th.surface, 0);
+    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(card, TH_RADIUS_MD, 0);
+    lv_obj_set_style_border_color(card, a->level == ALERT_INFO ? th.border : tone, 0);
+    lv_obj_set_style_border_width(card, a->level == ALERT_INFO ? 1 : TH_S(2), 0);
+    lv_obj_set_style_pad_all(card, TH_SPACE_XL, 0);
+    lv_obj_set_style_pad_row(card, TH_SPACE_LG, 0);
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+
+    lv_obj_t *r = row(card, TH_SPACE_SM);
+    text(r, F_ICON, tone, icon_for(a->icon[0] ? a->icon : (a->level == ALERT_INFO ? "dot" : "alert")));
+    lv_obj_t *title = text(r, TH_FONT_TITLE, th.text, a->title[0] ? a->title : "Alert");
+    lv_obj_set_width(title, 1);
+    lv_obj_set_flex_grow(title, 1);
+    lv_label_set_long_mode(title, LV_LABEL_LONG_MODE_DOTS);
+    if (a->more > 0) {
+        char more[24];
+        snprintf(more, sizeof(more), "+%d more", a->more);
+        text(r, TH_FONT_CAPTION, th.text2, more);
+    }
+    if (a->message[0] != '\0') {
+        lv_obj_t *msg = text(card, TH_FONT_BODY, th.text, a->message);
+        lv_obj_set_width(msg, LV_PCT(100));
+        lv_label_set_long_mode(msg, LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_set_style_max_height(msg, 6 * lv_font_get_line_height(TH_FONT_BODY), 0);
+    }
+
+    lv_obj_t *br = row(card, TH_SPACE_SM);
+    lv_obj_set_flex_flow(br, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_flex_align(br, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(br, TH_SPACE_SM, 0);
+    for (int k = 0; k < a->nbuttons; k++) {
+        lv_obj_t *b = ui_pill_button(br, a->buttons[k], th.accent, false);
+        lv_obj_set_width(b, LV_SIZE_CONTENT);
+        lv_obj_add_event_cb(b, alert_button_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)k);
+    }
+    lv_obj_t *dismiss = ui_pill_button(br, "Dismiss", tone, true);
+    lv_obj_set_width(dismiss, LV_SIZE_CONTENT);
+    lv_obj_add_event_cb(dismiss, alert_button_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)-1);
+    ESP_LOGI(TAG, "alert %s: %s", a->id, a->title);
+}
+
+void page_home_alert_clear(void)
+{
+    alert_hide();
+    s_alert.id[0] = '\0';
+}
+
+const char *page_home_alert_id(void)
+{
+    return s_alert_scrim != NULL ? s_alert.id : "";
 }
 
 // ------------------------------------------------------------------ public

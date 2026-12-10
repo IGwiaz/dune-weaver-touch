@@ -1360,6 +1360,65 @@ static void flip_changed(bool on)  // LVGL lock held (display_flip_set's contrac
     }
 }
 
+// Fork: "Back to Home after" chips, the sleep chips' recipe with their own
+// options. ui.c's idle timer reads the setting live.
+static const struct {
+    const char *label;
+    uint32_t secs;
+} HOME_OPTS[] = {{"30 s", 30}, {"1 m", 60}, {"2 m", 120}, {"5 m", 300}, {"10 m", 600}, {"Never", 0}};
+#define HOME_OPT_COUNT (int)(sizeof(HOME_OPTS) / sizeof(HOME_OPTS[0]))
+static lv_obj_t *s_home_chips[HOME_OPT_COUNT];
+
+static void home_chip_set_selected(int idx, bool selected)
+{
+    lv_obj_t *chip = s_home_chips[idx];
+    lv_obj_set_style_bg_color(chip, th.accent_soft, 0);
+    lv_obj_set_style_bg_opa(chip, selected ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_color(chip, selected ? th.accent_soft : th.pressed, LV_STATE_PRESSED);
+    lv_obj_set_style_border_color(chip, selected ? th.accent : th.border, 0);
+    lv_obj_set_style_text_color(lv_obj_get_child(chip, 0), selected ? th.accent : th.text2, 0);
+}
+
+static void home_chip_clicked(lv_event_t *e)
+{
+    int idx = (int)(intptr_t)lv_event_get_user_data(e);
+    for (int i = 0; i < HOME_OPT_COUNT; i++) {
+        home_chip_set_selected(i, i == idx);
+    }
+    settings_get()->home_after_s = HOME_OPTS[idx].secs;
+    if (jobs_submit(settings_save_job, NULL) != ESP_OK) {
+        ESP_LOGW(TAG, "settings save deferred: job queue full");
+    }
+}
+
+// The Manager can change it too (/dwm/screen): move the chips to match. LVGL ctx.
+void page_control_home_after_changed(void)
+{
+    uint32_t cur = settings_get()->home_after_s;
+    for (int i = 0; i < HOME_OPT_COUNT; i++) {
+        if (s_home_chips[i] != NULL) {
+            home_chip_set_selected(i, HOME_OPTS[i].secs == cur);
+        }
+    }
+}
+
+static void make_home_chip(lv_obj_t *parent, int idx)
+{
+    lv_obj_t *chip = plain(parent);
+    lv_obj_set_height(chip, TH_TOUCH_TARGET);
+    lv_obj_set_flex_grow(chip, 1);
+    lv_obj_set_style_radius(chip, TH_RADIUS_PILL, 0);
+    lv_obj_set_style_border_width(chip, 1, 0);
+    lv_obj_set_style_bg_opa(chip, LV_OPA_COVER, LV_STATE_PRESSED);
+    lv_obj_add_flag(chip, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(chip, home_chip_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)idx);
+    lv_obj_t *label = lv_label_create(chip);
+    lv_label_set_text(label, HOME_OPTS[idx].label);
+    lv_obj_center(label);
+    lv_obj_set_style_text_font(label, TH_FONT_CAPTION, 0);
+    s_home_chips[idx] = chip;
+}
+
 // ChoiceChip recipe: TH_TOUCH_TARGET pill; selected = accent_soft fill +
 // accent border + accent text, else transparent + border + text2.
 static lv_obj_t *make_choice_chip(lv_obj_t *parent, const char *text, int idx)
@@ -1419,6 +1478,17 @@ static void build_screen_card(lv_obj_t *column)
     for (int i = 0; i < SLEEP_OPT_COUNT; i++) {
         make_choice_chip(chips, SLEEP_OPTS[i].label, i);
         sleep_chip_set_selected(i, SLEEP_OPTS[i].secs == current);
+    }
+
+    // Fork: back to Home
+    lv_obj_t *home_label = lv_label_create(card);
+    lv_label_set_text(home_label, "Back to Home after (when there's a dashboard)");
+    lv_obj_set_style_text_font(home_label, TH_FONT_CAPTION, 0);
+    lv_obj_set_style_text_color(home_label, th.text2, 0);
+    lv_obj_t *home_chips = make_hrow(card);
+    for (int i = 0; i < HOME_OPT_COUNT; i++) {
+        make_home_chip(home_chips, i);
+        home_chip_set_selected(i, HOME_OPTS[i].secs == settings_get()->home_after_s);
     }
 
     make_divider(card);

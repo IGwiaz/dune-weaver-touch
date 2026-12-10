@@ -4,6 +4,7 @@
 
 #include "lvgl.h"
 
+#include "../../app/alert_msg.h"
 #include "../../net/fw_client.h"
 
 lv_obj_t *page_home_create(lv_obj_t *parent);  // fork: the Manager's dashboard
@@ -33,3 +34,13 @@ void page_browse_reload(void);
 void page_home_changed(void);
 // A layout with at least one tile is held (decides whether Home shows).
 bool page_home_has_tiles(void);
+
+// Fork: an alert from the Manager over everything (app/alert_msg.h), and
+// taking it down. LVGL ctx only. "" when none is showing.
+void page_home_alert_show(const alert_t *a);
+void page_home_alert_clear(void);
+const char *page_home_alert_id(void);
+
+// Fork: settings home_after_s changed elsewhere (/dwm/screen): move Control's
+// chips. LVGL ctx only.
+void page_control_home_after_changed(void);

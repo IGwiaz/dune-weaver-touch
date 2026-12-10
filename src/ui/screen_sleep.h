@@ -14,3 +14,7 @@ void screen_sleep_init(void);
 // True while the backlight is off. Read from the poll task (a cadence hint,
 // so no lock); waking calls state_poll_now() so status is fresh at once.
 bool screen_sleep_is_asleep(void);
+
+// Fork: wake as a tap would (an alert arrived), and count it as activity so
+// the screen doesn't sleep again at once. LVGL context.
+void screen_sleep_wake(void);

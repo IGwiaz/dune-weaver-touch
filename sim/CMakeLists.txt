@@ -32,6 +32,7 @@ set(DEVICE_SRC
     ${REPO}/src/ui/theme.c
     ${REPO}/src/ui/ui.c
     ${PAGE_SRC}
+    ${REPO}/src/app/alert_msg.c
     ${REPO}/src/app/dash.c
     ${REPO}/src/board/display_flip.c
     ${REPO}/src/app/jobs.c

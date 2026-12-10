@@ -15,6 +15,7 @@
 
 #include "esp_http_server.h"
 #include "esp_vfs_fat.h"
+#include "app/alert_msg.h"
 #include "app/dash.h"
 #include "board/display_flip.h"
 #include "net/settings.h"
@@ -113,6 +114,12 @@ static app_settings_t s_settings;
 app_settings_t *settings_get(void) { return &s_settings; }
 esp_err_t settings_save(void) { s_flip_saved = s_settings.flip_180; return ESP_OK; }
 void display_flip_set(bool on) { s_flip = on; }
+static alert_t s_shown;
+static int s_alert_shows, s_alert_clears, s_home_chip_syncs;
+void page_home_alert_show(const alert_t *a) { s_shown = *a; s_alert_shows++; }
+void page_home_alert_clear(void) { s_shown.id[0] = '\0'; s_alert_clears++; }
+const char *page_home_alert_id(void) { return s_shown.id; }
+void page_control_home_after_changed(void) { s_home_chip_syncs++; }
 bool display_flip_get(void) { return s_flip; }
 void page_home_changed(void)
 {
@@ -191,7 +198,7 @@ int main(void)
     check(reg == ESP_OK && s_nroutes == DWM_API_HANDLERS, "registers %d routes", s_nroutes);
 
     int code = call(HTTP_GET, "/dwm/info", NULL, 0);
-    check(code == 200 && strstr(s_resp, "\"api\":3") && strstr(s_resp, "\"fw\":\"0.1.7.1\"") &&
+    check(code == 200 && strstr(s_resp, "\"api\":4") && strstr(s_resp, "\"fw\":\"0.1.7.1\"") &&
               strstr(s_resp, "\"manifest\":false"),
           "info on an empty card: %s", s_resp);
 
@@ -379,7 +386,7 @@ int main(void)
 
     // ---------------------------------------------------- upside down (API 3)
     code = call(HTTP_GET, "/dwm/info", NULL, 0);
-    check(strstr(s_resp, "\"api\":3") && strstr(s_resp, "\"flip\":false"), "info: API 3, the right way up");
+    check(strstr(s_resp, "\"flip\":false") != NULL, "info: the right way up");
     code = call(HTTP_POST, "/dwm/screen", "{\"flip\":true}", 13);
     check(code == 200 && s_flip && s_settings.flip_180 && s_flip_saved && strstr(s_resp, "\"flip\":true"),
           "flip: applied, kept in settings and saved (%d: %s)", code, s_resp);
@@ -387,8 +394,44 @@ int main(void)
     check(strstr(s_resp, "\"flip\":true") != NULL, "info says it is upside down");
     code = call(HTTP_POST, "/dwm/screen", "{\"flip\":1}", 10);
     check(code == 400 && s_flip, "flip must be true or false (%d)", code);
+    code = call(HTTP_POST, "/dwm/screen", "{\"home_after\":300}", 18);
+    check(code == 200 && s_settings.home_after_s == 300 && s_home_chip_syncs == 1 && s_flip &&
+              strstr(s_resp, "\"home_after\":300"),
+          "home_after alone: kept, Control's chips told, flip untouched (%s)", s_resp);
+    code = call(HTTP_POST, "/dwm/screen", "{\"home_after\":-5}", 18);
+    check(code == 400 && s_settings.home_after_s == 300, "a negative home_after is refused");
+    code = call(HTTP_POST, "/dwm/screen", "{}", 2);
+    check(code == 400, "nothing to set: 400");
     code = call(HTTP_POST, "/dwm/screen", "{\"flip\":false}", 14);
     check(code == 200 && !s_flip && !s_flip_saved, "and back");
+
+    // ---------------------------------------------------- alerts (API 4)
+    code = call(HTTP_GET, "/dwm/info", NULL, 0);
+    check(strstr(s_resp, "\"api\":4") && strstr(s_resp, "\"alert\":null") && strstr(s_resp, "\"home_after\":300"),
+          "info: API 4, no alert, home_after");
+    const char *al = "{\"id\":\"door\",\"title\":\"Front door\",\"message\":\"Someone is at the door\","
+                     "\"icon\":\"person\",\"level\":\"critical\",\"buttons\":[\"Unlock\",\"\",\"Ignore\",\"Call\",\"Too many\"],"
+                     "\"more\":2,\"manager\":\"http://10.0.0.5:1111/\"}";
+    code = call(HTTP_POST, "/dwm/alert", al, strlen(al));
+    check(code == 200 && s_alert_shows == 1 && strcmp(s_shown.id, "door") == 0 && s_shown.level == ALERT_CRITICAL &&
+              s_shown.nbuttons == 3 && strcmp(s_shown.buttons[1], "Ignore") == 0 && s_shown.more == 2 &&
+              strcmp(s_shown.manager, "http://10.0.0.5:1111") == 0 && strcmp(s_shown.icon, "person") == 0,
+          "an alert is shown: empty buttons skipped, three at most (%d: %s)", code, s_resp);
+    code = call(HTTP_GET, "/dwm/info", NULL, 0);
+    check(strstr(s_resp, "\"alert\":\"door\"") != NULL, "info names the alert showing");
+    const char *bad_alerts[] = {"{\"title\":\"no id\"}", "{\"id\":\"x\"}",
+                                "{\"id\":\"0123456789012345678901234\",\"title\":\"t\"}", "[]"};
+    for (size_t i = 0; i < sizeof(bad_alerts) / sizeof(bad_alerts[0]); i++) {
+        code = call(HTTP_POST, "/dwm/alert", bad_alerts[i], strlen(bad_alerts[i]));
+        check(code == 400 && s_alert_shows == 1, "bad alert %d refused (%d: %s)", (int)i, code, s_resp);
+    }
+    const char *plain_alert = "{\"id\":\"bins\",\"message\":\"Bins out tonight\",\"level\":\"nonsense\"}";
+    code = call(HTTP_POST, "/dwm/alert", plain_alert, strlen(plain_alert));
+    check(code == 200 && s_shown.level == ALERT_INFO && s_shown.nbuttons == 0 && s_shown.manager[0] == '\0' &&
+              s_shown.title[0] == '\0',
+          "a message alone is an info alert");
+    code = call(HTTP_POST, "/dwm/alert", "{\"clear\":true}", 14);
+    check(code == 200 && s_alert_clears == 1 && strstr(s_resp, "\"showing\":null"), "clear takes it down");
 
     free(tile);
     printf("%s\n", s_fail ? "FAILED" : "all ok");

@@ -209,3 +209,14 @@ bool screen_sleep_is_asleep(void)
 {
     return s_asleep;
 }
+
+void screen_sleep_wake(void)
+{
+    // The wake tap's own path: black frames first, then the backlight (the
+    // same synthesized pair UI_DEBUG_SLEEP_CYCLE uses)
+    if (s_asleep && s_shield != NULL) {
+        lv_obj_send_event(s_shield, LV_EVENT_PRESSED, NULL);
+        lv_obj_send_event(s_shield, LV_EVENT_RELEASED, NULL);
+    }
+    lv_display_trigger_activity(NULL);
+}

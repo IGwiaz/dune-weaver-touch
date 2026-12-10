@@ -39,7 +39,7 @@ dash_t *dash_model(void)
 
 // ------------------------------------------------------------------ helpers
 
-static void copy_str(char *dst, size_t cap, const cJSON *item)
+void dash_copy_str(char *dst, size_t cap, const cJSON *item)
 {
     dst[0] = '\0';
     if (cJSON_IsString(item) && item->valuestring != NULL) {
@@ -145,11 +145,11 @@ static bool parse_colour(const cJSON *item, uint32_t *out)
 static void set_values(dash_tile_t *t, const cJSON *o)
 {
     t->style = parse_style(cJSON_GetObjectItemCaseSensitive(o, "style"));
-    copy_str(t->title, sizeof(t->title), cJSON_GetObjectItemCaseSensitive(o, "title"));
-    copy_str(t->icon, sizeof(t->icon), cJSON_GetObjectItemCaseSensitive(o, "icon"));
-    copy_str(t->sub, sizeof(t->sub), cJSON_GetObjectItemCaseSensitive(o, "sub"));
-    copy_str(t->value, sizeof(t->value), cJSON_GetObjectItemCaseSensitive(o, "value"));
-    copy_str(t->unit, sizeof(t->unit), cJSON_GetObjectItemCaseSensitive(o, "unit"));
+    dash_copy_str(t->title, sizeof(t->title), cJSON_GetObjectItemCaseSensitive(o, "title"));
+    dash_copy_str(t->icon, sizeof(t->icon), cJSON_GetObjectItemCaseSensitive(o, "icon"));
+    dash_copy_str(t->sub, sizeof(t->sub), cJSON_GetObjectItemCaseSensitive(o, "sub"));
+    dash_copy_str(t->value, sizeof(t->value), cJSON_GetObjectItemCaseSensitive(o, "value"));
+    dash_copy_str(t->unit, sizeof(t->unit), cJSON_GetObjectItemCaseSensitive(o, "unit"));
     t->has_swatch = parse_colour(cJSON_GetObjectItemCaseSensitive(o, "swatch"), &t->swatch);
     t->on = get_bool(o, "on");
     t->na = get_bool(o, "na");
@@ -187,10 +187,10 @@ static void set_values(dash_tile_t *t, const cJSON *o)
             continue;
         }
         dash_day_t *day = &t->days[t->ndays++];
-        copy_str(day->d, sizeof(day->d), cJSON_GetObjectItemCaseSensitive(d, "d"));
-        copy_str(day->icon, sizeof(day->icon), cJSON_GetObjectItemCaseSensitive(d, "icon"));
-        copy_str(day->hi, sizeof(day->hi), cJSON_GetObjectItemCaseSensitive(d, "hi"));
-        copy_str(day->lo, sizeof(day->lo), cJSON_GetObjectItemCaseSensitive(d, "lo"));
+        dash_copy_str(day->d, sizeof(day->d), cJSON_GetObjectItemCaseSensitive(d, "d"));
+        dash_copy_str(day->icon, sizeof(day->icon), cJSON_GetObjectItemCaseSensitive(d, "icon"));
+        dash_copy_str(day->hi, sizeof(day->hi), cJSON_GetObjectItemCaseSensitive(d, "hi"));
+        dash_copy_str(day->lo, sizeof(day->lo), cJSON_GetObjectItemCaseSensitive(d, "lo"));
         day->rain = get_pct(d, "rain");
     }
 }

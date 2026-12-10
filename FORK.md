@@ -21,10 +21,18 @@ with two additions for Dune Weaver Manager (a self-hosted Docker app):
   the Manager's Devices page) turns the picture and touch 180 degrees, for a
   panel mounted with its cable at the top. It applies at once and is kept.
 
+- **Back to Home** (since v0.1.7.4). After a set time untouched (Control >
+  This screen, or the Manager's Devices page; 2 minutes unless changed) the
+  panel goes back to Home, when there is a dashboard and no dialog is open.
+- **Alerts** (since v0.1.7.4). The Manager can put an alert over everything
+  (from Home Assistant automations, a text helper, or its own API): a title,
+  a message, up to three buttons and Dismiss. It wakes the screen; taps go
+  back to the Manager, which tells Home Assistant.
+
 Everything else is upstream, unchanged. Versions follow upstream with a fourth
 number: `v0.1.7.1` is upstream `v0.1.7` plus the card API, `v0.1.7.2` adds
-Home and `v0.1.7.3` its colour picker and upside-down mode, all on the same
-upstream release.
+Home, `v0.1.7.3` its colour picker and upside-down mode, and `v0.1.7.4`
+alerts and Back to Home, all on the same upstream release.
 
 ## The API
 
@@ -40,7 +48,8 @@ On the panel's existing web server (port 80, next to `/updatefw`):
 | `POST /dwm/reload` | Clear the tile cache and reload Browse |
 | `POST /dwm/dash` | The whole Home dashboard (API 2): grid, tiles, what each shows, and the Manager's address |
 | `POST /dwm/dash/values` | Only the tiles that changed; `409` asks for the whole dashboard instead |
-| `POST /dwm/screen` | `{"flip": true}` or `false`: upside-down mode (API 3); `/dwm/info` reports `"flip"` |
+| `POST /dwm/screen` | `{"flip": true/false}` upside-down mode (API 3) and/or `{"home_after": seconds}` Back to Home (API 4); `/dwm/info` reports both |
+| `POST /dwm/alert` | Show an alert (`src/app/alert_msg.h` has the body), or `{"clear": true}` (API 4); `/dwm/info` reports `"alert"` |
 
 Writes go to a `.tmp` file and are renamed into place, so Browse never reads a
 half-written file. Nothing but the manifest and the tiles can be written (and
@@ -67,6 +76,11 @@ Kept deliberately small, so upstream releases merge cleanly:
   and touch is turned to match. `display.c` hooks it in and turns touch,
   `main.c` applies the saved setting before the first frame, `settings.c`/`.h`
   keep it (`flip_180`), and `page_control.c` has its switch.
+- `src/app/alert_msg.c`, `alert_msg.h` (new): the alert body; the popup is
+  in `page_home.c`, taps go to `{manager}/api/alert/tap`. `screen_sleep.c`
+  gains `screen_sleep_wake()` so an alert lights the screen.
+- `ui.c`: the Back to Home idle timer; `page_control.c`: its chips;
+  `settings.c`/`.h`: `home_after_s`.
 - `src/ui/fonts/dash_*.c`, `tools/gen_dash_fonts.sh`: Home's icon, weather,
   clock and reading fonts (new files; the app's own fonts are untouched).
 - `src/ui/ui.c`, `ui.h`: Home is the first tab (`UI_TAB_HOME`, so the other

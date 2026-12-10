@@ -266,6 +266,35 @@ void ui_set_tab_badge(int tab, bool on)
     }
 }
 
+// Fork: back to Home after settings home_after_s untouched, when there is a
+// dashboard to go back to. Not while a dialog, the keyboard's page or an
+// alert is up on the top layer: whatever asked for attention stays.
+static bool top_layer_busy(void)
+{
+    // Pages park hidden popups and keyboards up there: only a shown one counts
+    lv_obj_t *top = lv_layer_top();
+    for (uint32_t i = 0; i < lv_obj_get_child_count(top); i++) {
+        if (!lv_obj_has_flag(lv_obj_get_child(top, (int32_t)i), LV_OBJ_FLAG_HIDDEN)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void home_idle_tick(lv_timer_t *t)
+{
+    (void)t;
+    uint32_t after_s = settings_get()->home_after_s;  // live: Control's chips apply now
+    if (after_s == 0 || s_active_tab == UI_TAB_HOME || s_tab_btns[UI_TAB_HOME] == NULL ||
+        lv_obj_has_flag(s_tab_btns[UI_TAB_HOME], LV_OBJ_FLAG_HIDDEN) ||
+        top_layer_busy()) {
+        return;
+    }
+    if (lv_display_get_inactive_time(NULL) >= after_s * 1000u) {
+        select_tab(UI_TAB_HOME);
+    }
+}
+
 void ui_set_tab_visible(int tab, bool visible)
 {
     if (tab < 0 || tab >= TAB_COUNT || s_tab_btns[tab] == NULL) {
@@ -314,6 +343,7 @@ void ui_init(void)
     // Fork: Home opens the panel when there is a dashboard, else it is hidden
     ui_set_tab_visible(UI_TAB_HOME, page_home_has_tiles());
     select_tab(page_home_has_tiles() ? UI_TAB_HOME : UI_TAB_BROWSE);
+    lv_timer_create(home_idle_tick, 1000, NULL);
 
 #ifdef UI_DEBUG_FLAT_FIELD
     flat_field_create();  // no screen sleep: the field has to outlast a long stare

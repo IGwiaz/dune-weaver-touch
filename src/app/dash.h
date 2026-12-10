@@ -107,3 +107,7 @@ bool dash_restore(const char *path);
 
 // "abc" for a tile id, or -1.
 int dash_find(const char *id);
+
+// Copy a JSON string (or a number, printed) into dst, cut on a UTF-8
+// character boundary to fit cap. "" for anything else.
+void dash_copy_str(char *dst, size_t cap, const cJSON *item);

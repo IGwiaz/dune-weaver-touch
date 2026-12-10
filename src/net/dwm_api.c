@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "app/alert_msg.h"
 #include "app/dash.h"
 #include "board/display_flip.h"
 #include "board/sdcard.h"
@@ -228,6 +229,13 @@ static esp_err_t info_get(httpd_req_t *req)
     cJSON_AddNumberToObject(o, "dash_rev", d->loaded && !d->restored ? d->rev : -1);
     cJSON_AddNumberToObject(o, "dash_tiles", d->loaded ? d->count : 0);
     cJSON_AddBoolToObject(o, "flip", display_flip_get());
+    cJSON_AddNumberToObject(o, "home_after", settings_get()->home_after_s);
+    const char *showing = page_home_alert_id();  // a torn read costs nothing: the Manager resends
+    if (showing[0] != '\0') {
+        cJSON_AddStringToObject(o, "alert", showing);
+    } else {
+        cJSON_AddNullToObject(o, "alert");
+    }
     return reply(req, "200 OK", o);
 }
 
@@ -477,8 +485,10 @@ static esp_err_t dash_values_post(httpd_req_t *req)
     return reply(req, "200 OK", o);
 }
 
-// Upside-down mode, from the Manager's Devices page: {"flip": true|false}.
-// Applied at once and kept, exactly as the switch on Control does it.
+// The panel's own screen settings, from the Manager's Devices page:
+// {"flip": bool} (upside-down mode) and/or {"home_after": seconds} (back to
+// Home after that long untouched, 0 = never). Applied at once and kept,
+// exactly as Control's own switch and chips do it.
 static esp_err_t screen_post(httpd_req_t *req)
 {
     cJSON *root = recv_json(req, NULL);
@@ -486,24 +496,77 @@ static esp_err_t screen_post(httpd_req_t *req)
         return ESP_OK;
     }
     const cJSON *f = cJSON_GetObjectItemCaseSensitive(root, "flip");
-    bool valid = cJSON_IsBool(f), on = cJSON_IsTrue(f);
+    const cJSON *h = cJSON_GetObjectItemCaseSensitive(root, "home_after");
+    bool has_flip = cJSON_IsBool(f), on = cJSON_IsTrue(f);
+    bool has_home = cJSON_IsNumber(h) && h->valuedouble >= 0 && h->valuedouble <= 86400;
+    int home = has_home ? h->valueint : 0;
+    bool bad = (f != NULL && !has_flip) || (h != NULL && !has_home) || (!has_flip && !has_home);
     cJSON_Delete(root);
-    if (!valid) {
-        return fail(req, "400 Bad Request", "expected {\"flip\": true or false}");
+    if (bad) {
+        return fail(req, "400 Bad Request", "expected {\"flip\": true or false} and/or {\"home_after\": 0-86400}");
     }
     if (!lvgl_port_lock(2000)) {
         return fail(req, "503 Service Unavailable", "the screen is busy");
     }
-    settings_get()->flip_180 = on;
-    display_flip_set(on);
+    if (has_flip) {
+        settings_get()->flip_180 = on;
+        display_flip_set(on);
+    }
+    if (has_home) {
+        settings_get()->home_after_s = (uint32_t)home;
+        page_control_home_after_changed();
+    }
     bool now = display_flip_get();
+    uint32_t home_now = settings_get()->home_after_s;
     lvgl_port_unlock();
     esp_err_t err = settings_save();  // NVS: fine off the LVGL task (CLAUDE.md, XIP from PSRAM)
-    ESP_LOGI(TAG, "upside down: %s%s", now ? "on" : "off", err == ESP_OK ? "" : " (not saved)");
+    ESP_LOGI(TAG, "screen: upside down %s, home after %us%s", now ? "on" : "off", (unsigned)home_now,
+             err == ESP_OK ? "" : " (not saved)");
     cJSON *o = cJSON_CreateObject();
     cJSON_AddBoolToObject(o, "ok", true);
     cJSON_AddBoolToObject(o, "flip", now);
+    cJSON_AddNumberToObject(o, "home_after", home_now);
     cJSON_AddBoolToObject(o, "saved", err == ESP_OK);
+    return reply(req, "200 OK", o);
+}
+
+// An alert over everything (app/alert_msg.h), or {"clear": true}.
+static esp_err_t alert_post(httpd_req_t *req)
+{
+    cJSON *root = recv_json(req, NULL);
+    if (root == NULL) {
+        return ESP_OK;
+    }
+    alert_t *a = malloc(sizeof(*a));  // ~600 B: not on the 8 KB httpd stack
+    if (a == NULL) {
+        cJSON_Delete(root);
+        return fail(req, "503 Service Unavailable", "out of memory");
+    }
+    char err[96] = "";
+    int rc = alert_parse(root, a, err, sizeof(err));
+    cJSON_Delete(root);
+    if (rc != 0) {
+        free(a);
+        return fail(req, "400 Bad Request", err);
+    }
+    if (!lvgl_port_lock(2000)) {
+        free(a);
+        return fail(req, "503 Service Unavailable", "the screen is busy");
+    }
+    if (a->id[0] != '\0') {
+        page_home_alert_show(a);
+    } else {
+        page_home_alert_clear();
+    }
+    lvgl_port_unlock();
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    if (a->id[0] != '\0') {
+        cJSON_AddStringToObject(o, "showing", a->id);
+    } else {
+        cJSON_AddNullToObject(o, "showing");
+    }
+    free(a);
     return reply(req, "200 OK", o);
 }
 
@@ -520,6 +583,7 @@ esp_err_t dwm_api_register(httpd_handle_t server)
         {.uri = "/dwm/dash", .method = HTTP_POST, .handler = dash_post},
         {.uri = "/dwm/dash/values", .method = HTTP_POST, .handler = dash_values_post},
         {.uri = "/dwm/screen", .method = HTTP_POST, .handler = screen_post},
+        {.uri = "/dwm/alert", .method = HTTP_POST, .handler = alert_post},
     };
     for (int i = 0; i < DWM_API_HANDLERS; i++) {
         esp_err_t err = httpd_register_uri_handler(server, &routes[i]);
